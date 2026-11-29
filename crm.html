@@ -45,6 +45,7 @@
   #auth.hidden{display:none}
   .authbox{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:26px;width:320px;display:flex;flex-direction:column;gap:10px}
   .authbox input{font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--line2);border-radius:8px;padding:9px}
+  .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
   .tabs{display:flex;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:3px}
   .tabs button{border:none;background:none;padding:7px 14px;border-radius:7px;color:var(--muted)}
   .tabs button.on{background:var(--raised);color:var(--text)}
@@ -266,7 +267,67 @@ async function saveAsAccount() {
 }
 function setTab(t) { document.getElementById('tab-search').classList.toggle('on', t === 'search'); document.getElementById('tab-accts').classList.toggle('on', t !== 'search'); document.getElementById('search-area').style.display = t === 'search' ? '' : 'none'; }
 function showSearch() { setTab('search'); if (lastSearch) { render(lastSearch.q, lastSearch.kind, lastSearch.items, lastSearch.fd, null); accountBanner(); } else document.getElementById('out').innerHTML = ''; }
-let acctFilter = { q: '', kind: '', tag: '' };
+let acctFilter = { q: '', kind: '', tag: '' }, pick = new Set();
+// Names that are probably the same business or person: "Utah Airguns LLC" = "UTAH AIRGUNS" = "Utah Airguns, Inc."
+function dupKey(n) {
+  return lc(n).replace(/&/g, ' and ').replace(/[^a-z0-9 ]/g, ' ').replace(/\b(the|llc|l l c|inc|incorporated|co|corp|corporation|ltd|limited|company|dealer)\b/g, ' ').replace(/\s+/g, '').trim();
+}
+function dupGroups() {
+  const g = {};
+  accounts.forEach(a => { [a.name].concat(a.aliases).map(dupKey).filter(Boolean).forEach(k => { (g[k] = g[k] || new Set()).add(a.id); }); });
+  for (const e of accounts.flatMap(a => a.emails.map(x => [lc(x), a.id]))) { const k = 'e:' + e[0]; (g[k] = g[k] || new Set()).add(e[1]); }
+  // merge overlapping sets into groups
+  const groups = []; Object.values(g).filter(set => set.size > 1).forEach(set => {
+    const hit = groups.find(gr => [...set].some(id => gr.has(id)));
+    if (hit) set.forEach(id => hit.add(id)); else groups.push(new Set(set));
+  });
+  return groups.map(gr => [...gr].map(id => accounts.find(a => a.id === id)).filter(Boolean));
+}
+function showDuplicates() {
+  const groups = dupGroups();
+  document.getElementById('out').innerHTML = `<div style="margin-top:14px;"><button onclick="renderAccountList()">‹ All accounts</button></div>
+    <div class="card" style="margin-top:12px;"><h2>Possible duplicates (${groups.length})</h2>
+    <div class="hint" style="margin-top:-4px;">Accounts with names that look alike (ignoring capitals, punctuation and LLC / Inc) or the same email. Merging keeps every name, email, phone, tag, note and follow-up; the account you keep gets the others' names as “also appears as”.</div>
+    ${groups.length ? groups.map((gr, i) => `<div class="note" style="padding:12px 0;">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">${gr.map(a => `<label style="display:flex;align-items:center;gap:6px;border:1px solid var(--line2);border-radius:8px;padding:6px 10px;cursor:pointer;">
+        <input type="radio" name="keep${i}" value="${a.id}" ${a === gr[0] ? 'checked' : ''}> <span><b>${esc(a.name)}</b><span class="hint" style="display:block;margin:0;">${a.kind}${a.emails[0] ? ' · ' + esc(a.emails[0]) : ''}</span></span></label>`).join('')}
+        <button class="main-btn" onclick="mergeGroup(${i})">Merge, keeping the selected name</button></div></div>`).join('')
+      : '<div class="empty">No likely duplicates found. For ones it misses, tick them in the account list and click Merge.</div>'}</div>`;
+  window.__dups = groups;
+}
+async function mergeGroup(i) {
+  const gr = window.__dups[i], keep = (document.querySelector(`input[name="keep${i}"]:checked`) || {}).value;
+  if (!keep) return;
+  await mergeAccounts(keep, gr.map(a => a.id).filter(id => id !== keep));
+  await loadAccounts(); showDuplicates();
+}
+async function mergePicked() {
+  const sel = accounts.filter(a => pick.has(a.id));
+  if (sel.length < 2) return;
+  const names = sel.map((a, n) => (n + 1) + '. ' + a.name).join('\n');
+  const ans = prompt('Merge these ' + sel.length + ' accounts into one. Which name do you want to keep? Type its number:\n\n' + names, '1');
+  const k = sel[Number(ans) - 1]; if (!k) return;
+  await mergeAccounts(k.id, sel.filter(a => a.id !== k.id).map(a => a.id));
+  pick.clear(); await loadAccounts(); renderAccountList();
+}
+async function mergeAccounts(keepId, otherIds) {
+  const keep = accounts.find(a => a.id === keepId), others = accounts.filter(a => otherIds.includes(a.id));
+  if (!keep || !others.length) return;
+  const all = [keep].concat(others), uniq = arr => [...new Set(arr.filter(Boolean))];
+  const patch = {
+    kind: all.some(a => a.kind === 'dealer') ? 'dealer' : keep.kind,
+    aliases: uniq(keep.aliases.concat(others.flatMap(a => [a.name].concat(a.aliases)))).filter(n => lc(n) !== lc(keep.name)),
+    emails: uniq(all.flatMap(a => a.emails.map(lc))), phones: uniq(all.flatMap(a => a.phones)), tags: uniq(all.flatMap(a => a.tags)),
+    address: keep.address || (others.find(a => a.address) || {}).address || null,
+    about: uniq(all.map(a => (a.about || '').trim())).join('\n') || null
+  };
+  const { error } = await sb.from('crm_accounts').update(patch).eq('id', keepId);
+  if (error) return alert('Not merged: ' + error.message);
+  await sb.from('crm_notes').update({ account_id: keepId }).in('account_id', otherIds);
+  await sb.from('tasks').update({ crm_account_id: keepId }).in('crm_account_id', otherIds);
+  const { error: e2 } = await sb.from('crm_accounts').delete().in('id', otherIds);
+  if (e2) alert('Merged, but the old accounts couldn’t be removed: ' + e2.message);
+}
 async function showAccounts() {
   setTab('accts');
   const out = document.getElementById('out'); out.innerHTML = '<div class="empty" style="margin-top:18px;">Loading…</div>';
@@ -284,9 +345,12 @@ function renderAccountList() {
       <select class="inp" style="width:auto;" onchange="acctFilter.kind=this.value;renderAccountList()" aria-label="Kind"><option value="">Dealers and customers</option><option value="dealer" ${f.kind === 'dealer' ? 'selected' : ''}>Dealers</option><option value="customer" ${f.kind === 'customer' ? 'selected' : ''}>Customers</option></select>
       <select class="inp" style="width:auto;" onchange="acctFilter.tag=this.value;renderAccountList()" aria-label="Tag"><option value="">Any tag</option>${tags.map(t => `<option ${f.tag === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
       <button onclick="newAccount()">＋ New account</button><button onclick="importDealers()" title="Make a dealer account for each dealer on the Release Board that doesn't have one">Add dealers from Release Board</button>
+      <button onclick="showDuplicates()" title="Accounts whose names look like the same business or person">Find duplicates</button>
     </div>
-    ${list.length ? `<table class="list"><thead><tr><th>Name</th><th>Kind</th><th>Tags</th><th>Email</th><th>Phone</th></tr></thead><tbody>${list.map(a => `<tr class="click" tabindex="0" onclick="openAccount('${a.id}')" onkeydown="if(event.key==='Enter')openAccount('${a.id}')">
-      <td><b>${esc(a.name)}</b></td><td>${a.kind === 'dealer' ? '🏪 Dealer' : '👤 Customer'}</td><td>${a.tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</td><td>${esc(a.emails[0] || '')}</td><td>${esc(a.phones[0] || '')}</td></tr>`).join('')}</tbody></table>`
+    ${pick.size ? `<div class="acct-banner" style="margin:0 0 10px;"><span><b>${pick.size} selected.</b> Merge them into one account: names, emails, phones, tags, notes and follow-ups are all kept.</span><span style="display:flex;gap:6px;"><button class="main-btn" onclick="mergePicked()" ${pick.size < 2 ? 'disabled' : ''}>Merge</button><button onclick="pick.clear();renderAccountList()">Clear</button></span></div>` : ''}
+    ${list.length ? `<table class="list"><thead><tr><th style="width:28px;"><span class="sr-only">Select</span></th><th>Name</th><th>Kind</th><th>Tags</th><th>Email</th><th>Phone</th></tr></thead><tbody>${list.map(a => `<tr class="click" tabindex="0" onclick="openAccount('${a.id}')" onkeydown="if(event.key==='Enter')openAccount('${a.id}')">
+      <td onclick="event.stopPropagation()"><input type="checkbox" aria-label="Select ${esc(a.name)}" ${pick.has(a.id) ? 'checked' : ''} onchange="this.checked?pick.add('${a.id}'):pick.delete('${a.id}');renderAccountList()"></td>
+      <td><b>${esc(a.name)}</b>${a.aliases.length ? `<div class="hint" style="margin:0;">also: ${esc(a.aliases.slice(0, 3).join(', '))}${a.aliases.length > 3 ? '…' : ''}</div>` : ''}</td><td>${a.kind === 'dealer' ? '🏪 Dealer' : '👤 Customer'}</td><td>${a.tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</td><td>${esc(a.emails[0] || '')}</td><td>${esc(a.phones[0] || '')}</td></tr>`).join('')}</tbody></table>`
       : `<div class="empty">${accounts.length ? 'No accounts match.' : 'No accounts yet. Search for a customer and click “Save as account”, or add the dealers from the Release Board.'}</div>`}
   </div>`;
 }
@@ -300,12 +364,17 @@ async function newAccount() {
 async function importDealers() {
   const { data, error } = await sb.from('outbound_shipments').select('dealer_name').limit(5000);
   if (error) return alert(error.message);
-  const have = new Set(accounts.flatMap(a => [a.name].concat(a.aliases)).map(lc));
-  const names = [...new Set((data || []).map(r => String(r.dealer_name || '').trim()).filter(n => n && !/^(retail|warranty)\b/i.test(n)))].filter(n => !have.has(lc(n))).sort();
+  const have = new Set(accounts.flatMap(a => [a.name].concat(a.aliases)).map(dupKey));
+  const byKey = {};   // one account per business, however it was spelled on the cards
+  (data || []).map(r => String(r.dealer_name || '').trim()).filter(n => n && !/^(retail|warranty)\b/i.test(n)).forEach(n => {
+    const k = dupKey(n); if (!k || have.has(k)) return; (byKey[k] = byKey[k] || []).push(n); });
+  const groups = Object.values(byKey).map(list => { const c = {}; list.forEach(n => c[n] = (c[n] || 0) + 1); return Object.keys(c).sort((x, y) => c[y] - c[x]); });
+  const names = groups.map(g => g[0]).sort();
+  groups.sort((x, y) => x[0].localeCompare(y[0]));
   if (!names.length) return alert('Every Release Board dealer already has an account.');
   if (!confirm('Create ' + names.length + ' dealer account' + (names.length === 1 ? '' : 's') + ' from the Release Board?\n\n' + names.slice(0, 25).join('\n') + (names.length > 25 ? '\n…' : ''))) return;
   for (let i = 0; i < names.length; i += 200) {
-    const { error: e2 } = await sb.from('crm_accounts').insert(names.slice(i, i + 200).map(n => ({ kind: 'dealer', name: n, tags: ['Dealer'] })));
+    const { error: e2 } = await sb.from('crm_accounts').insert(groups.slice(i, i + 200).map(g => ({ kind: 'dealer', name: g[0], aliases: g.slice(1), tags: ['Dealer'] })));
     if (e2) return alert('Stopped: ' + e2.message);
   }
   await loadAccounts(); renderAccountList();
