@@ -118,11 +118,12 @@ const SOURCES = [
     name: ['customer'], email: ['email'], phone: ['phone'], ticket: [], serial: ['serial_number'], order: ['monitor_order'],
     row: r => ({ ic: '🔭', t: 'Element Optics RMA' + (r.model ? ': ' + r.model : ''), s: [r.type, r.serial_number && 'SN ' + r.serial_number, r.monitor_order && 'Monitor ' + r.monitor_order].filter(Boolean).join(' · '),
       pill: r.status, pc: r.status === 'Completed' ? 'good' : 'warn', d: r.date_created, open: () => openIn('eorma'), who: r.customer, em: r.email, ph: r.phone, ad: r.street }) },
-  { key: 'rel', label: 'Order (Release Board)', table: 'outbound_shipments', cols: 'id,dealer_name,notes,order_number,shipment_number,tracking_number,status,archived,created_at,invoice_number,cancel_reason',
-    name: ['dealer_name', 'notes'], email: ['notes'], phone: ['notes'], ticket: [], serial: [], order: ['order_number', 'shipment_number', 'invoice_number'],
-    row: r => ({ ic: '📦', t: 'Order: ' + (/^\s*retail customer\s*$/i.test(r.dealer_name || '') && cardPerson(r) ? 'Retail · ' + cardPerson(r) : (r.dealer_name || '')), s: [r.order_number && 'Order #' + r.order_number, r.invoice_number && 'Invoice ' + r.invoice_number, r.tracking_number && 'Tracking ' + r.tracking_number].filter(Boolean).join(' · '),
+  { key: 'rel', label: 'Order (Release Board)', table: 'outbound_shipments', cols: 'id,dealer_name,notes,order_number,shipment_number,tracking_number,status,archived,created_at,invoice_number,cancel_reason,customer_name,customer_email,customer_phone,ship_to,freshdesk_ticket',
+    name: ['dealer_name', 'customer_name'], email: ['customer_email'], phone: ['customer_phone'], ticket: ['freshdesk_ticket'], serial: [], order: ['order_number', 'shipment_number', 'invoice_number'],
+    row: r => ({ ic: '📦', t: 'Order: ' + (/^\s*retail customer\s*$/i.test(r.dealer_name || '') && (r.customer_name || cardPerson(r)) ? 'Retail · ' + (r.customer_name || cardPerson(r)) : (r.dealer_name || '')), s: [r.order_number && 'Order #' + r.order_number, r.invoice_number && 'Invoice ' + r.invoice_number, r.tracking_number && 'Tracking ' + r.tracking_number].filter(Boolean).join(' · '),
       pill: String(r.status || '').toLowerCase() === 'cancelled' ? 'Cancelled' : r.archived ? 'Shipped' : r.status, pc: String(r.status || '').toLowerCase() === 'cancelled' ? 'bad' : r.archived ? 'good' : 'warn', d: r.created_at, open: () => openIn('releases'),
-      who: /^\s*(retail|warranty)/i.test(r.dealer_name || '') ? cardPerson(r) : r.dealer_name, em: notesContact(r.notes).email, ph: notesContact(r.notes).phone, ad: notesContact(r.notes).address }) },
+      who: r.customer_name || (/^\s*(retail|warranty)/i.test(r.dealer_name || '') ? cardPerson(r) : r.dealer_name), em: r.customer_email || notesContact(r.notes).email,
+      ph: r.customer_phone || notesContact(r.notes).phone, ad: r.ship_to || notesContact(r.notes).address }) },
   { key: 'qc', label: 'QC check', table: 'qc_checks', cols: 'id,serial_number,rifle_model,outcome,check_date,tech,created_at',
     name: [], email: [], phone: [], ticket: [], serial: ['serial_number'],
     row: r => ({ ic: '✅', t: 'QC check' + (r.rifle_model ? ': ' + r.rifle_model : ''), s: [r.serial_number && 'SN ' + r.serial_number, r.tech && 'by ' + r.tech].filter(Boolean).join(' · '),
@@ -274,7 +275,7 @@ let acctFilter = { q: '', kind: '', tag: '' }, pick = new Set();
 async function allCardNames() {
   const out = [];
   for (let from = 0; from < 100000; from += 1000) {
-    const { data, error } = await sb.from('outbound_shipments').select('dealer_name,notes,order_number').order('created_at', { ascending: true }).range(from, from + 999);
+    const { data, error } = await sb.from('outbound_shipments').select('*').order('created_at', { ascending: true }).range(from, from + 999);
     if (error) return { data: out, error };
     out.push(...(data || []));
     if (!data || data.length < 1000) break;
@@ -301,10 +302,17 @@ async function bulkDelete() {
 }
 // Retail / Warranty cards on the Release Board are individual customers: "Retail - John Smith" → John Smith
 // Pull contact details out of a card's notes: "Email: …", "Phone: …", "Ship to: …"
+function notesText(n) {
+  if (n == null) return '';
+  if (typeof n === 'string') { try { const j = JSON.parse(n); if (j && typeof j === 'object') return notesText(j); } catch (e) {} return n; }
+  if (Array.isArray(n)) return n.map(e => typeof e === 'string' ? e : (e && (e.text || e.body || e.note)) || '').join('\n');
+  if (typeof n === 'object') return n.text || n.body || n.note || '';
+  return String(n);
+}
 function notesContact(notes) {
-  const t = String(notes || ''), get = re => { const m = t.match(re); return m ? m[1].trim() : ''; };
+  const t = notesText(notes), get = re => { const m = t.match(re); return m ? m[1].trim() : ''; };
   const email = (t.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i) || [''])[0];
-  return { email: email.toLowerCase(), phone: get(/phone\s*[:#-]\s*([+\d][\d\s().-]{6,})/i), address: get(/ship\s*to\s*[:-]\s*([^\n]+)/i) };
+  return { email: email.toLowerCase(), phone: get(/phone\s*[:#-]\s*([+\d][\d ().-]{6,}\d)/i), address: get(/ship\s*to\s*[:-]\s*([^\n]+)/i) };
 }
 // The customer's name on a Retail / Warranty card: from the title ("Warranty – Kao Xiong"), or for
 // "Retail customer" cards from the first line of the notes ("TIMOTHY BIENIOSEK" → Timothy Bieniosek)
@@ -312,7 +320,7 @@ function cardPerson(card) {
   const title = String(card.dealer_name || '').trim();
   let person = title.replace(/^(retail|warranty)\s*(customer)?\s*[-–—:|\/,.]*\s*/i, '').trim();
   if (!person) {
-    const first = String(card.notes || '').split(/\r?\n/).map(x => x.trim()).find(x => x && !/^(eo-|ship\s*to|phone|email|order|tracking|invoice|note)/i.test(x)) || '';
+    const first = notesText(card.notes).split(/\r?\n/).map(x => x.trim()).find(x => x && !/^(eo-|ship\s*to|phone|email|order|tracking|invoice|note)/i.test(x)) || '';
     const cand = first.replace(/[^A-Za-z'’. -]/g, ' ').replace(/\s+/g, ' ').trim();
     if (/^[A-Za-z'’.-]{2,}( [A-Za-z'’.-]{1,}){1,3}$/.test(cand) && first.length <= 40) person = cand;
   }
@@ -326,11 +334,12 @@ async function importRetail() {
   const have = new Set(accounts.flatMap(a => [a.name].concat(a.aliases)).map(dupKey));
   const byKey = {};
   (data || []).filter(c => /^\s*(retail|warranty)\b/i.test(String(c.dealer_name || ''))).forEach(card => {
-    const person = cardPerson(card); if (!person) return;
+    const person = card.customer_name || cardPerson(card); if (!person) return;
     const k = dupKey(person); if (!k || have.has(k)) return;
     const g = byKey[k] || (byKey[k] = { names: {}, emails: new Set(), phones: new Set(), address: '' });
     g.names[person] = (g.names[person] || 0) + 1;
-    const c = notesContact(card.notes); if (c.email) g.emails.add(c.email); if (c.phone) g.phones.add(c.phone); if (c.address && !g.address) g.address = c.address;
+    const c = notesContact(card.notes); if (card.customer_email) c.email = card.customer_email; if (card.customer_phone) c.phone = card.customer_phone; if (card.ship_to) c.address = card.ship_to;
+    if (c.email) g.emails.add(c.email); if (c.phone) g.phones.add(c.phone); if (c.address && !g.address) g.address = c.address;
   });
   const groups = Object.values(byKey).map(g => { const names = Object.keys(g.names).sort((x, y) => g.names[y] - g.names[x]);
     return { name: names[0], aliases: names.slice(1), emails: [...g.emails], phones: [...g.phones], address: g.address || null }; }).sort((x, y) => x.name.localeCompare(y.name));
