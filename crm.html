@@ -231,9 +231,77 @@ function render(q, kind, items, fd, rifle) {
 }
 // ── ACCOUNTS ─────────────────────────────────────────────
 async function loadAccounts() {
-  const { data, error } = await sb.from('crm_accounts').select('*').order('name');
+  const [res] = await Promise.all([sb.from('crm_accounts').select('*').order('name'), loadCategories()]);
+  const { data, error } = res;
   if (error) { accounts = []; return error.message; }
-  accounts = data || []; return null;
+  accounts = (data || []).map(a => Object.assign(a, { aliases: a.aliases || [], emails: a.emails || [], phones: a.phones || [], tags: a.tags || [] })); return null;
+}
+// ── Categories (Dealer, Customer, Influencer, … managed under Tools ▾ → Categories) ──
+let categories = [], catsReady = false;
+const DEFAULT_CATS = [{ key: 'dealer', label: 'Dealer', emoji: '🏪', sort_order: 10, locked: true, hidden: false }, { key: 'customer', label: 'Customer', emoji: '👤', sort_order: 20, locked: true, hidden: false }];
+async function loadCategories() {
+  const { data, error } = await sb.from('crm_categories').select('*').order('sort_order').order('label');
+  catsReady = !error; categories = !error && data && data.length ? data : DEFAULT_CATS;
+}
+const catOf = k => categories.find(c => c.key === k) || { key: k, label: k ? k.charAt(0).toUpperCase() + k.slice(1) : 'No category', emoji: '•' };
+const catLbl = k => { const c = catOf(k); return (c.emoji ? c.emoji + ' ' : '') + c.label; };
+const catOpts = (sel, withHidden) => categories.filter(c => withHidden || !c.hidden || c.key === sel).map(c => `<option value="${esc(c.key)}" ${c.key === sel ? 'selected' : ''}>${esc(catLbl(c.key))}</option>`).join('');
+// Same choices as the Release Board's Billing autofill
+const TERMS = ['Advance Payment', 'Terms 30 Days', 'Terms 45 Days', 'No Charge', 'Terms (HOLD)', 'Other Terms'];
+function pickCategory(msg, def) {
+  const list = categories.filter(c => !c.hidden);
+  const ans = prompt(msg + ' Type its number:\n\n' + list.map((c, n) => (n + 1) + '. ' + c.label).join('\n'), String(Math.max(1, list.findIndex(c => c.key === def) + 1)));
+  if (ans === null) return null;
+  const c = list[Number(ans) - 1]; return c ? c.key : null;
+}
+function showCategories() {
+  setTab('accts');
+  const count = k => accounts.filter(a => a.kind === k).length;
+  document.getElementById('out').innerHTML = `<div style="margin-top:14px;"><button onclick="renderAccountList()">‹ All accounts</button></div>
+    <div class="card" style="margin-top:12px;"><h2>Categories</h2>
+    <div class="hint" style="margin-top:-4px;">Group accounts beyond dealers and customers, e.g. influencers or vendors. Dealer and Customer are built in: the Release Board dealer list and the automatic accounts depend on them, so they can be renamed but not deleted. Hidden categories stay on their accounts but aren’t offered for new ones.</div>
+    ${catsReady ? '' : '<div class="empty" style="margin-top:10px;">Categories need 58_crm_dealers_categories.sql to be run first.</div>'}
+    <table class="list" style="margin-top:8px;"><thead><tr><th style="width:70px;">Emoji</th><th>Name</th><th style="width:90px;">Accounts</th><th style="width:80px;">Hidden</th><th style="width:90px;"></th></tr></thead><tbody>
+    ${categories.map(c => `<tr>
+      <td><input class="inp" style="width:56px;text-align:center;" value="${esc(c.emoji || '')}" aria-label="Emoji for ${esc(c.label)}" onblur="catSave('${esc(c.key)}',{emoji:this.value.trim()||null})"></td>
+      <td><input class="inp" value="${esc(c.label)}" aria-label="Name" onblur="if(this.value.trim())catSave('${esc(c.key)}',{label:this.value.trim()})">${c.locked ? '<div class="hint" style="margin:2px 0 0;">Built in</div>' : ''}</td>
+      <td>${count(c.key)}</td>
+      <td><input type="checkbox" ${c.hidden ? 'checked' : ''} ${c.locked ? 'disabled' : ''} aria-label="Hide ${esc(c.label)}" onchange="catSave('${esc(c.key)}',{hidden:this.checked})"></td>
+      <td>${c.locked ? '' : `<button style="font-size:12px;padding:4px 10px;" onclick="catDelete('${esc(c.key)}')">Delete</button>`}</td></tr>`).join('')}
+    </tbody></table>
+    <div style="display:flex;gap:8px;margin-top:12px;"><input id="cat-emoji" class="inp" style="width:56px;text-align:center;" placeholder="🎥" aria-label="Emoji for the new category"><input id="cat-label" class="inp" placeholder="New category, e.g. Vendor" aria-label="New category name" onkeydown="if(event.key==='Enter')catAdd()"><button class="main-btn" onclick="catAdd()">Add</button></div>
+    </div>`;
+}
+async function catSave(key, patch) {
+  const c = categories.find(x => x.key === key); if (!c) return;
+  if (Object.keys(patch).every(k => (c[k] == null ? null : c[k]) === patch[k])) return;
+  const { error } = await sb.from('crm_categories').update(patch).eq('key', key);
+  if (error) return alert('Not saved: ' + error.message);
+  await loadCategories(); showCategories();
+}
+async function catAdd() {
+  const label = document.getElementById('cat-label').value.trim(), emoji = document.getElementById('cat-emoji').value.trim() || null;
+  if (!label) return;
+  if (categories.some(c => lc(c.label) === lc(label))) return alert('There’s already a category called ' + label + '.');
+  let key = lc(label).replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'category';
+  while (categories.some(c => c.key === key)) key += '_2';
+  const sort = Math.max(0, ...categories.map(c => c.sort_order || 0)) + 10;
+  const { error } = await sb.from('crm_categories').insert({ key, label, emoji, sort_order: sort });
+  if (error) return alert('Not saved: ' + error.message);
+  await loadCategories(); showCategories();
+}
+async function catDelete(key) {
+  const c = catOf(key), used = accounts.filter(a => a.kind === key);
+  if (used.length) {
+    const others = categories.filter(x => x.key !== key);
+    const ans = prompt(used.length + ' account' + (used.length === 1 ? ' is' : 's are') + ' in ' + c.label + '. Move them to which category before deleting? Type its number:\n\n' + others.map((x, n) => (n + 1) + '. ' + x.label).join('\n'), '');
+    const to = others[Number(ans) - 1]; if (!to) return;
+    const { error } = await sb.from('crm_accounts').update({ kind: to.key }).eq('kind', key);
+    if (error) return alert('Not moved: ' + error.message);
+  } else if (!confirm('Delete the ' + c.label + ' category?')) return;
+  const { error } = await sb.from('crm_categories').delete().eq('key', key);
+  if (error) return alert('Not deleted: ' + error.message);
+  await loadAccounts(); showCategories();
 }
 async function loadPeople() { try { const { data } = await sb.rpc('task_people'); people = data || []; } catch (e) { people = []; } }
 function nameOfEmail(e) { const p = people.find(x => lc(x.email) === lc(e)); return p ? p.name : String(e || '').split('@')[0]; }
@@ -428,10 +496,16 @@ async function mergeAccounts(keepId, otherIds) {
     address: keep.address || (others.find(a => a.address) || {}).address || null,
     about: uniq(all.map(a => (a.about || '').trim())).join('\n') || null
   };
+  ['terms', 'payment_method', 'city', 'state', 'zip'].forEach(f => { if (f in keep) patch[f] = keep[f] || (others.find(a => a[f]) || {})[f] || null; });
   const { error } = await sb.from('crm_accounts').update(patch).eq('id', keepId);
   if (error) return alert('Not merged: ' + error.message);
   await sb.from('crm_notes').update({ account_id: keepId }).in('account_id', otherIds);
   await sb.from('tasks').update({ crm_account_id: keepId }).in('crm_account_id', otherIds);
+  // Keep the links from the other apps (repairs, RMAs, EO RMA, Release cards)
+  for (const t of ['rr_records', 'repair_tickets', 'rmas', 'eo_rma_tracker', 'outbound_shipments']) {
+    try { await sb.from(t).update({ crm_account_id: keepId }).in('crm_account_id', otherIds); } catch (e) {}
+  }
+  try { await sb.from('outbound_shipments').update({ dealer_account_id: keepId }).in('dealer_account_id', otherIds); } catch (e) {}
   const { error: e2 } = await sb.from('crm_accounts').delete().in('id', otherIds);
   if (e2) alert('Merged, but the old accounts couldn’t be removed: ' + e2.message);
 }
@@ -450,33 +524,33 @@ function renderAccountList() {
   document.getElementById('out').innerHTML = `<div class="card" style="margin-top:18px;">
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
       <input class="inp" style="flex:1;min-width:200px;" placeholder="Filter accounts" value="${esc(f.q)}" oninput="acctFilter.q=this.value;renderAccountList();this.focus();this.setSelectionRange(this.value.length,this.value.length)" aria-label="Filter accounts">
-      <select class="inp" style="width:auto;" onchange="acctFilter.kind=this.value;renderAccountList()" aria-label="Kind"><option value="">Dealers and customers</option><option value="dealer" ${f.kind === 'dealer' ? 'selected' : ''}>Dealers</option><option value="customer" ${f.kind === 'customer' ? 'selected' : ''}>Customers</option></select>
+      <select class="inp" style="width:auto;" onchange="acctFilter.kind=this.value;renderAccountList()" aria-label="Category"><option value="">All categories</option>${catOpts(f.kind, true)}</select>
       <select class="inp" style="width:auto;" onchange="acctFilter.tag=this.value;renderAccountList()" aria-label="Tag"><option value="">Any tag</option>${tags.map(t => `<option ${f.tag === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
       <button onclick="newAccount()">＋ New account</button>
       <select class="inp" style="width:auto;" aria-label="Tools" onchange="const v=this.value;this.value='';if(v)window[v]()">
         <option value="">Tools ▾</option>
+        <option value="showCategories">Categories</option>
         <option value="showDuplicates">Find duplicates</option>
         <option value="tidyNames">Tidy names</option>
-        <option value="importDealers">Catch up: dealers from Release Board</option>
         <option value="importRetail">Catch up: retail &amp; warranty customers</option>
       </select>
     </div>
     ${pick.size ? `<div class="acct-banner" style="margin:0 0 10px;flex-wrap:wrap;"><span><b>${pick.size} selected</b></span><span style="display:flex;gap:6px;flex-wrap:wrap;">
-      <button onclick="bulkKind('customer')">👤 Make customer</button><button onclick="bulkKind('dealer')">🏪 Make dealer</button>
+      <select class="inp" style="width:auto;padding:6px 8px;" onchange="if(this.value)bulkKind(this.value);this.value=''" aria-label="Set the category of the selected accounts"><option value="">Set category…</option>${catOpts('', false)}</select>
       <select class="inp" style="width:auto;padding:6px 8px;" onchange="if(this.value==='__new'){const t=prompt('New tag:');if(t)bulkTag(t.trim())}else if(this.value)bulkTag(this.value);this.value=''" aria-label="Add a tag to the selected accounts"><option value="">＋ Add tag…</option>${TAG_SUGGEST.map(t => `<option>${esc(t)}</option>`).join('')}<option value="__new">Other…</option></select>
       <button onclick="mergePicked()" ${pick.size < 2 ? 'disabled' : ''} title="Combine into one account, keeping every name, email, note and follow-up">Merge</button>
       <button onclick="bulkDelete()">Delete</button><button onclick="pick.clear();renderAccountList()">Clear</button></span></div>` : ''}
-    ${list.length ? `<table class="list"><thead><tr><th style="width:28px;"><input type="checkbox" aria-label="Select all shown" ${list.length && list.every(a => pick.has(a.id)) ? 'checked' : ''} onchange="(window.__shown||[]).forEach(id=>this.checked?pick.add(id):pick.delete(id));renderAccountList()"></th><th>Name</th><th>Kind</th><th>Tags</th><th>Email</th><th>Phone</th></tr></thead><tbody>${list.map(a => `<tr class="click" tabindex="0" onclick="openAccount('${a.id}')" onkeydown="if(event.key==='Enter')openAccount('${a.id}')">
+    ${list.length ? `<table class="list"><thead><tr><th style="width:28px;"><input type="checkbox" aria-label="Select all shown" ${list.length && list.every(a => pick.has(a.id)) ? 'checked' : ''} onchange="(window.__shown||[]).forEach(id=>this.checked?pick.add(id):pick.delete(id));renderAccountList()"></th><th>Name</th><th>Category</th><th>Tags</th><th>Email</th><th>Phone</th></tr></thead><tbody>${list.map(a => `<tr class="click" tabindex="0" onclick="openAccount('${a.id}')" onkeydown="if(event.key==='Enter')openAccount('${a.id}')">
       <td onclick="event.stopPropagation()"><input type="checkbox" aria-label="Select ${esc(a.name)}" ${pick.has(a.id) ? 'checked' : ''} onchange="this.checked?pick.add('${a.id}'):pick.delete('${a.id}');renderAccountList()"></td>
-      <td><b>${esc(a.name)}</b>${a.aliases.length ? `<div class="hint" style="margin:0;">also: ${esc(a.aliases.slice(0, 3).join(', '))}${a.aliases.length > 3 ? '…' : ''}</div>` : ''}</td><td>${a.kind === 'dealer' ? '🏪 Dealer' : '👤 Customer'}</td><td>${a.tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</td><td>${esc(a.emails[0] || '')}</td><td>${esc(a.phones[0] || '')}</td></tr>`).join('')}</tbody></table>`
+      <td><b>${esc(a.name)}</b>${a.aliases.length ? `<div class="hint" style="margin:0;">also: ${esc(a.aliases.slice(0, 3).join(', '))}${a.aliases.length > 3 ? '…' : ''}</div>` : ''}</td><td>${esc(catLbl(a.kind))}${a.inactive ? ' <span class="pill">Inactive</span>' : ''}</td><td>${a.tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</td><td>${esc(a.emails[0] || '')}</td><td>${esc(a.phones[0] || '')}</td></tr>`).join('')}</tbody></table>`
       : `<div class="empty">${accounts.length ? 'No accounts match.' : 'No accounts yet. They’re created automatically from Release cards, repairs and RMAs (run 56-crm-auto-link.sql), or search for a customer and click “Save as account”.'}</div>`}
     <div class="hint">New customers and dealers are added automatically from Release cards, repairs, RMAs and EO RMA lines.</div>
   </div>`;
 }
 async function newAccount() {
-  const name = prompt('Account name (customer or dealer):'); if (!name || !name.trim()) return;
-  const dealer = confirm('Is “' + name.trim() + '” a dealer? OK = dealer, Cancel = customer');
-  const { data, error } = await sb.from('crm_accounts').insert({ kind: dealer ? 'dealer' : 'customer', name: name.trim() }).select().single();
+  const name = prompt('Account name:'); if (!name || !name.trim()) return;
+  const kind = pickCategory('Which category is “' + name.trim() + '”?', 'customer'); if (!kind) return;
+  const { data, error } = await sb.from('crm_accounts').insert({ kind, name: name.trim() }).select().single();
   if (error) return alert('Not saved: ' + error.message);
   await loadAccounts(); openAccount(data.id);
 }
@@ -515,6 +589,9 @@ async function openAccount(id) {
     const kind = kindOf(term), lists = await Promise.all(SOURCES.map(src => searchSource(src, term, kind)));
     lists.flat().forEach(i => { const k = i.src + ':' + (i.raw && i.raw.id); if (!seen.has(k)) { seen.add(k); items.push(i); } });
   }));
+  const relSrc = SOURCES.find(s => s.key === 'rel');
+  if (relSrc) { try { const { data } = await sb.from(relSrc.table).select(relSrc.cols).eq('dealer_account_id', a.id).limit(500);
+    (data || []).filter(r => !relSrc.extra || relSrc.extra(r)).forEach(r => { const k = 'rel:' + r.id; if (!seen.has(k)) { seen.add(k); items.push(Object.assign(relSrc.row(r), { src: 'rel', label: relSrc.label, raw: r })); } }); } catch (e) {} }
   await Promise.all(SOURCES.filter(src => ['rr', 'rq', 'rma', 'eo', 'rel'].includes(src.key)).map(async src => {
     try { const { data } = await sb.from(src.table).select(src.cols).eq('crm_account_id', a.id).limit(300);
       (data || []).filter(r => !src.extra || src.extra(r)).forEach(r => { const k = src.key + ':' + r.id; if (!seen.has(k)) { seen.add(k); items.push(Object.assign(src.row(r), { src: src.key, label: src.label, raw: r })); } }); } catch (e) {}
@@ -540,15 +617,24 @@ function acctHeaderHtml(a) {
     <div>
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-          <h2 style="margin:0;">${a.kind === 'dealer' ? '🏪' : '👤'} <span contenteditable="true" spellcheck="false" onblur="acctSave({name:this.textContent.trim()||'${esc(a.name).replace(/'/g, '&#39;')}'})" onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur()}" aria-label="Account name">${esc(a.name)}</span></h2>
-          <select class="inp" style="width:auto;" onchange="acctSave({kind:this.value})" aria-label="Kind"><option value="customer" ${a.kind === 'customer' ? 'selected' : ''}>Customer</option><option value="dealer" ${a.kind === 'dealer' ? 'selected' : ''}>Dealer</option></select></div>
+          <h2 style="margin:0;">${esc(catOf(a.kind).emoji || '')} <span contenteditable="true" spellcheck="false" onblur="acctSave({name:this.textContent.trim()||'${esc(a.name).replace(/'/g, '&#39;')}'})" onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur()}" aria-label="Account name">${esc(a.name)}</span></h2>
+          <select class="inp" style="width:auto;" onchange="acctSave({kind:this.value})" aria-label="Category">${catOpts(a.kind, false)}</select></div>
         <div style="margin-top:8px;">${a.tags.map(t => `<span class="tag">${esc(t)}<button aria-label="Remove tag ${esc(t)}" onclick="acctTag('${esc(t).replace(/'/g, '&#39;')}',false)">×</button></span>`).join('')}
           <select class="inp" style="width:auto;padding:3px 6px;font-size:12px;" onchange="if(this.value==='__new'){const t=prompt('New tag:');if(t)acctTag(t.trim(),true)}else if(this.value)acctTag(this.value,true)" aria-label="Add a tag"><option value="">＋ Tag</option>${TAG_SUGGEST.filter(t => !a.tags.includes(t)).map(t => `<option>${esc(t)}</option>`).join('')}<option value="__new">Other…</option></select></div>
         <label class="lbl" for="a-about">About</label><textarea id="a-about" class="inp" placeholder="e.g. Buys mostly Impact M4s, prefers email, net 30" onblur="acctSave({about:this.value.trim()||null})">${esc(a.about || '')}</textarea>
         <label class="lbl" for="a-emails">Emails <span class="hint">(comma-separated)</span></label><input id="a-emails" class="inp" value="${list(a.emails)}" onblur="acctSave({emails:this.value.split(/[,;\\s]+/).filter(Boolean)})">
         <label class="lbl" for="a-phones">Phones</label><input id="a-phones" class="inp" value="${list(a.phones)}" onblur="acctSave({phones:this.value.split(/[,;]+/).map(x=>x.trim()).filter(Boolean)})">
         <label class="lbl" for="a-aliases">Also appears as <span class="hint">(other names on orders, RMAs or tickets)</span></label><input id="a-aliases" class="inp" value="${list(a.aliases)}" onblur="acctSave({aliases:this.value.split(/,/).map(x=>x.trim()).filter(Boolean)})">
-        <label class="lbl" for="a-addr">Address</label><textarea id="a-addr" class="inp" style="min-height:50px;" onblur="acctSave({address:this.value.trim()||null})">${esc(a.address || '')}</textarea>
+        <label class="lbl" for="a-addr">${a.kind === 'dealer' ? 'Street address' : 'Address'}</label><textarea id="a-addr" class="inp" style="min-height:50px;" onblur="acctSave({address:this.value.trim()||null})">${esc(a.address || '')}</textarea>
+        ${a.kind === 'dealer' && 'terms' in a ? `<div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px;">
+          <div><label class="lbl" for="a-city">City</label><input id="a-city" class="inp" value="${esc(a.city || '')}" onblur="acctSave({city:this.value.trim()||null})"></div>
+          <div><label class="lbl" for="a-state">State</label><input id="a-state" class="inp" value="${esc(a.state || '')}" onblur="acctSave({state:this.value.trim()||null})"></div>
+          <div><label class="lbl" for="a-zip">Zip</label><input id="a-zip" class="inp" value="${esc(a.zip || '')}" onblur="acctSave({zip:this.value.trim()||null})"></div></div>
+        <div class="row2">
+          <div><label class="lbl" for="a-terms">Terms</label><select id="a-terms" class="inp" onchange="acctSave({terms:this.value||null})"><option value="">—</option>${TERMS.concat(a.terms && !TERMS.includes(a.terms) ? [a.terms] : []).map(t => `<option ${a.terms === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></div>
+          <div><label class="lbl" for="a-pay">Payment method</label><input id="a-pay" class="inp" value="${esc(a.payment_method || '')}" placeholder="e.g. Credit card on file" onblur="acctSave({payment_method:this.value.trim()||null})"></div></div>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px;cursor:pointer;"><input type="checkbox" ${a.inactive ? 'checked' : ''} onchange="acctSave({inactive:this.checked})"> Inactive: hide from the Release Board dealer list</label>
+        <div class="hint">City and zip are used for the Release Board’s dropship address check; Terms and Payment method fill in when this dealer is picked on a new release.</div>` : ''}
         <div style="display:flex;justify-content:space-between;margin-top:10px;"><span class="hint" style="margin:0;">${a.created_by === 'auto' ? 'Added automatically' : 'Added by ' + esc(nameOfEmail(a.created_by))} · ${fmt(a.created_at)}${(a.sources || []).length ? ' · from ' + esc(a.sources.join(', ')) : ''}</span><button onclick="acctDelete()" style="font-size:12px;padding:4px 10px;">Delete account</button></div>
       </div>
       <div class="card"><h2>Follow-ups</h2><div id="acct-fu"><div class="hint">Loading…</div></div>
@@ -569,7 +655,7 @@ async function acctSave(patch) {
   const { data, error } = await sb.from('crm_accounts').update(patch).eq('id', curAcct.id).select().single();
   if (error) return alert('Not saved: ' + error.message);
   Object.assign(curAcct, data);
-  if (patch.emails || patch.phones || patch.aliases || patch.name || patch.kind) openAccount(curAcct.id);
+  if (patch.emails || patch.phones || patch.aliases || patch.name || patch.kind || 'inactive' in patch) openAccount(curAcct.id);
 }
 async function acctTag(t, on) {
   if (!t || !curAcct) return;
