@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FX Airguns · CRM</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{--bg:#0f1214;--panel:#161a1e;--raised:#1d2227;--line:#2a3138;--line2:#38424c;--text:#e6ebef;--muted:#9aa6b2;--dim:#6f7b86;--teal:#3aa6a0;--gold:#C9A84C;--good:#3fb27f;--warn:#d4a72c;--bad:#e5484d;--r:12px}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Inter,system-ui,sans-serif}
+  main{max-width:1150px;margin:0 auto;padding:22px 22px 60px}
+  h1{font-family:'Barlow Condensed',sans-serif;font-size:34px;margin:0}
+  h2{font-family:'Barlow Condensed',sans-serif;font-size:21px;margin:0 0 10px}
+  .lede{color:var(--muted);margin:2px 0 16px}
+  .search{display:flex;gap:8px}
+  .search input{flex:1;font:inherit;font-size:16px;background:var(--panel);color:var(--text);border:1px solid var(--line2);border-radius:10px;padding:12px 14px}
+  .search input:focus{outline:none;border-color:var(--gold)}
+  button{font:inherit;background:var(--raised);color:var(--text);border:1px solid var(--line2);border-radius:8px;padding:8px 14px;cursor:pointer}
+  button:hover{border-color:var(--gold)}
+  .main-btn{background:var(--gold);border-color:var(--gold);color:#111;font-weight:700}
+  .hint{font-size:12.5px;color:var(--dim);margin-top:6px}
+  .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:14px;margin-top:18px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:14px}
+  .kv{display:grid;grid-template-columns:110px 1fr;gap:4px 10px;font-size:13.5px}
+  .kv .k{color:var(--muted)}
+  .people{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .people button{font-size:13px;padding:5px 10px;border-radius:999px}
+  .tl{list-style:none;margin:0;padding:0}
+  .tl li{display:grid;grid-template-columns:30px 1fr auto;gap:10px;padding:10px 0;border-top:1px solid var(--line);align-items:start}
+  .tl li:first-child{border-top:none}
+  .tl .ic{font-size:18px;line-height:1.2;text-align:center}
+  .tl .t{font-weight:600}
+  .tl .s{font-size:12.5px;color:var(--muted)}
+  .tl .d{font-size:12px;color:var(--dim);white-space:nowrap;text-align:right}
+  .pill{display:inline-block;font-size:11.5px;border-radius:999px;padding:1px 8px;border:1px solid var(--line2);color:var(--muted);margin-left:6px;font-weight:500}
+  .pill.good{color:var(--good);border-color:rgba(63,178,127,.5)} .pill.bad{color:var(--bad);border-color:rgba(229,72,77,.5)} .pill.warn{color:var(--warn);border-color:rgba(212,167,44,.5)}
+  a.open{color:var(--teal);font-size:12.5px;text-decoration:none;cursor:pointer;background:none;border:none;padding:0}
+  .empty{color:var(--muted);padding:26px;text-align:center;border:1px dashed var(--line2);border-radius:var(--r)}
+  .counts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .counts span{font-size:12px;background:var(--raised);border:1px solid var(--line);border-radius:999px;padding:2px 9px;color:var(--muted)}
+  .rifle{border-left:4px solid var(--gold)}
+  #auth{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;z-index:9}
+  #auth.hidden{display:none}
+  .authbox{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:26px;width:320px;display:flex;flex-direction:column;gap:10px}
+  .authbox input{font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--line2);border-radius:8px;padding:9px}
+  @media (max-width:900px){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div id="auth"><div class="authbox"><b>CRM</b><input id="em" type="email" placeholder="Email" autocomplete="username"><input id="pw" type="password" placeholder="Password" autocomplete="current-password"><button onclick="signIn()">Sign in</button><div id="aerr" class="hint"></div></div></div>
+<main>
+  <h1>Customers</h1>
+  <p class="lede">Look up a customer, dealer or rifle and see everything about them across the apps.</p>
+  <form class="search" onsubmit="event.preventDefault();go()">
+    <input id="q" type="search" placeholder="Name, email, phone, ticket #, order # or serial number" aria-label="Search customers" autocomplete="off">
+    <button class="main-btn" type="submit">Search</button>
+  </form>
+  <div class="hint">Searches repairs (old and new), RMAs, Element Optics RMAs, Release Board orders, QC checks, surveys and Freshdesk.</div>
+  <div id="out"></div>
+</main>
+<script>
+const SB_URL = 'https://rhvmzaljkgqnwjcstnen.supabase.co', SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJodm16YWxqa2dxbndqY3N0bmVuIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODE3MTA0OTksImV4cCI6MjA5NzI4NjQ5OX0.3qPGkA9tyvTDWqPQrBjJUnp9_PzNxBJQ-NCv2dUo2DE';
+const SERVER = 'https://fx-tracking-server.onrender.com';
+const sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { autoRefreshToken: (window.parent === window) } });
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = d => { if (!d) return ''; const x = new Date(String(d).length === 10 ? d + 'T12:00:00' : d); return isNaN(x) ? '' : x.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); };
+const digits = s => String(s || '').replace(/\D/g, '');
+let seq = 0;
+
+// Ask the Unified App to open a tab (or an RMA) when an item is clicked
+function openIn(tab, rma) {
+  if (window.parent !== window) window.parent.postMessage({ type: 'FX_OPEN_TAB', tab, rma: rma || null }, 'https://fxairguns.netlify.app');
+  else window.open('https://fxairguns.netlify.app/' + (rma ? '#rma-' + rma : '#tab-' + tab), '_blank');
+}
+
+// Each source: table, columns, how to search it, and how to show a row on the timeline
+const SOURCES = [
+  { key: 'rr', label: 'Repair (new)', table: 'rr_records', cols: 'id,freshdesk_ticket,customer_name,email,phone,serial_number,model,step,received_at,created_at,is_test',
+    name: ['customer_name'], email: ['email'], phone: ['phone'], ticket: ['freshdesk_ticket'], serial: ['serial_number'], extra: r => !r.is_test,
+    row: r => ({ ic: '🔧', t: 'Repair' + (r.model ? ': ' + r.model : ''), s: [r.freshdesk_ticket && 'Ticket #' + r.freshdesk_ticket, r.serial_number && 'SN ' + r.serial_number].filter(Boolean).join(' · '),
+      pill: r.step, pc: r.step === 'Shipped' ? 'good' : 'warn', d: r.received_at || r.created_at, open: () => openIn('repairrecord'), who: r.customer_name, em: r.email, ph: r.phone }) },
+  { key: 'rq', label: 'Repair (Repair Queue)', table: 'repair_tickets', cols: 'id,ticket_number,customer_name,customer_email,customer_phone,customer_address,serial_number,model,status,created_at,process',
+    name: ['customer_name'], email: ['customer_email'], phone: ['customer_phone'], ticket: ['ticket_number'], serial: ['serial_number'], extra: r => r.process !== 'new',
+    row: r => ({ ic: '🛠', t: 'Repair (Repair Queue)' + (r.model ? ': ' + r.model : ''), s: [r.ticket_number && 'Ticket #' + r.ticket_number, r.serial_number && 'SN ' + r.serial_number].filter(Boolean).join(' · '),
+      pill: r.status, pc: /ship|archiv|done|complete/i.test(r.status || '') ? 'good' : 'warn', d: r.created_at, open: () => openIn('repair'), who: r.customer_name, em: r.customer_email, ph: r.customer_phone, ad: r.customer_address }) },
+  { key: 'rma', label: 'RMA', table: 'rmas', cols: 'id,ticket_number,customer_name,customer_email,customer_phone,customer_address,customer_type,model,serial_number,part_name,status,created_at',
+    name: ['customer_name'], email: ['customer_email'], phone: ['customer_phone'], ticket: ['ticket_number'], serial: ['serial_number'],
+    row: r => ({ ic: '↩️', t: 'RMA' + (r.model || r.part_name ? ': ' + (r.model || r.part_name) : '') + (r.customer_type === 'Dealer' ? ' (dealer)' : ''), s: [r.ticket_number && 'Ticket #' + r.ticket_number, r.serial_number && 'SN ' + r.serial_number].filter(Boolean).join(' · '),
+      pill: r.status, pc: /closed/i.test(r.status || '') ? 'good' : /cancel/i.test(r.status || '') ? '' : 'warn', d: r.created_at, open: () => openIn('rma', r.id), who: r.customer_name, em: r.customer_email, ph: r.customer_phone, ad: r.customer_address }) },
+  { key: 'eo', label: 'Element Optics RMA', table: 'eo_rma_tracker', cols: 'id,customer,email,phone,street,model,serial_number,status,date_created,monitor_order,type',
+    name: ['customer'], email: ['email'], phone: ['phone'], ticket: [], serial: ['serial_number'], order: ['monitor_order'],
+    row: r => ({ ic: '🔭', t: 'Element Optics RMA' + (r.model ? ': ' + r.model : ''), s: [r.type, r.serial_number && 'SN ' + r.serial_number, r.monitor_order && 'Monitor ' + r.monitor_order].filter(Boolean).join(' · '),
+      pill: r.status, pc: r.status === 'Completed' ? 'good' : 'warn', d: r.date_created, open: () => openIn('eorma'), who: r.customer, em: r.email, ph: r.phone, ad: r.street }) },
+  { key: 'rel', label: 'Order (Release Board)', table: 'outbound_shipments', cols: 'id,dealer_name,order_number,shipment_number,tracking_number,status,archived,created_at,invoice_number,cancel_reason',
+    name: ['dealer_name'], email: [], phone: [], ticket: [], serial: [], order: ['order_number', 'shipment_number', 'invoice_number'],
+    row: r => ({ ic: '📦', t: 'Order: ' + (r.dealer_name || ''), s: [r.order_number && 'Order #' + r.order_number, r.invoice_number && 'Invoice ' + r.invoice_number, r.tracking_number && 'Tracking ' + r.tracking_number].filter(Boolean).join(' · '),
+      pill: String(r.status || '').toLowerCase() === 'cancelled' ? 'Cancelled' : r.archived ? 'Shipped' : r.status, pc: String(r.status || '').toLowerCase() === 'cancelled' ? 'bad' : r.archived ? 'good' : 'warn', d: r.created_at, open: () => openIn('releases'), who: r.dealer_name }) },
+  { key: 'qc', label: 'QC check', table: 'qc_checks', cols: 'id,serial_number,rifle_model,outcome,check_date,tech,created_at',
+    name: [], email: [], phone: [], ticket: [], serial: ['serial_number'],
+    row: r => ({ ic: '✅', t: 'QC check' + (r.rifle_model ? ': ' + r.rifle_model : ''), s: [r.serial_number && 'SN ' + r.serial_number, r.tech && 'by ' + r.tech].filter(Boolean).join(' · '),
+      pill: r.outcome, pc: /pass/i.test(r.outcome || '') ? 'good' : 'bad', d: r.check_date || r.created_at, open: () => openIn('qc') }) }
+];
+function kindOf(q) {
+  if (/@/.test(q)) return 'email';
+  if (/^\d{4,6}$/.test(q)) return 'ticket';          // ticket # (also tried as serial / order)
+  if (/^\d{7,8}$/.test(q)) return 'serial';
+  if (/^[\d\s()+.-]{7,}$/.test(q) && digits(q).length >= 7) return 'phone';
+  return 'text';
+}
+async function searchSource(src, q, kind) {
+  const clean = q.replace(/[,()%*]/g, ' ').trim();
+  const ors = [];
+  const like = cols => cols.forEach(c => ors.push(`${c}.ilike.%${clean}%`));
+  const eq = cols => cols.forEach(c => ors.push(`${c}.eq.${clean}`));
+  if (kind === 'email') like(src.email);
+  else if (kind === 'ticket' || kind === 'serial') { eq(src.ticket); eq(src.serial); like(src.order || []); }
+  else if (kind === 'phone') { const last = digits(q).slice(-4); src.phone.forEach(c => ors.push(`${c}.ilike.%${last}%`)); }
+  else { like(src.name); like(src.email); like(src.order || []); if (/\d/.test(clean)) eq(src.serial); }
+  if (!ors.length) return [];
+  try {
+    const { data, error } = await sb.from(src.table).select(src.cols).or(ors.join(',')).limit(200);
+    if (error) return [];
+    let rows = (data || []).filter(r => !src.extra || src.extra(r));
+    if (kind === 'phone') { const d = digits(q).slice(-7); rows = rows.filter(r => src.phone.some(c => digits(r[c]).endsWith(d))); }
+    return rows.map(r => Object.assign(src.row(r), { src: src.key, label: src.label, raw: r }));
+  } catch (e) { return []; }
+}
+async function freshdesk(q) {
+  try {
+    const { data } = await sb.auth.getSession();
+    const r = await fetch(SERVER + '/crm/freshdesk?q=' + encodeURIComponent(q), { headers: { Authorization: 'Bearer ' + (data.session ? data.session.access_token : '') } });
+    return r.ok ? await r.json() : { contacts: [], tickets: [], error: 'Freshdesk lookup failed (' + r.status + ')' };
+  } catch (e) { return { contacts: [], tickets: [], error: 'Couldn’t reach Freshdesk' }; }
+}
+async function rifleInfo(serial) {
+  try { const { data } = await sb.from('rifle_serials').select('serial_number,part_name').eq('serial_number', serial).limit(1); return data && data[0]; } catch (e) { return null; }
+}
+async function go(q) {
+  q = (q != null ? q : document.getElementById('q').value).trim();
+  document.getElementById('q').value = q;
+  if (!q) return;
+  const my = ++seq, out = document.getElementById('out');
+  out.innerHTML = '<div class="empty" style="margin-top:18px;">Searching…</div>';
+  const kind = kindOf(q);
+  const [lists, fd, rifle] = await Promise.all([Promise.all(SOURCES.map(s => searchSource(s, q, kind))), freshdesk(q), /^\d{5,8}$/.test(q) ? rifleInfo(q) : null]);
+  if (my !== seq) return;
+  const items = lists.flat();
+  // Surveys for the repairs found
+  const rrIds = items.filter(i => i.src === 'rr').map(i => i.raw.id);
+  if (rrIds.length) {
+    try { const { data } = await sb.from('rr_surveys').select('record_id,overall,nps,responded_at').in('record_id', rrIds).not('responded_at', 'is', null);
+      (data || []).forEach(s => items.push({ ic: '⭐', t: 'Repair survey: ' + s.overall + '/5', s: 'Would recommend ' + s.nps + '/10', pill: s.overall >= 4 ? 'Happy' : 'Unhappy', pc: s.overall >= 4 ? 'good' : 'bad', d: s.responded_at, open: () => openIn('repairrecord'), src: 'sv' })); } catch (e) {}
+  }
+  const tix = (fd.tickets || []).map(String).length ? fd.tickets : [];
+  try {
+    const ids = tix.map(t => String(t.id));
+    if (ids.length) { const { data } = await sb.from('support_surveys').select('ticket_id,csat,nps,answered_at').in('ticket_id', ids).not('answered_at', 'is', null);
+      (data || []).forEach(s => items.push({ ic: '💬', t: 'Support survey: ' + s.csat + '/5', s: 'Ticket #' + s.ticket_id + ' · recommend ' + s.nps + '/10', pill: s.csat >= 4 ? 'Happy' : 'Unhappy', pc: s.csat >= 4 ? 'good' : 'bad', d: s.answered_at, open: () => openIn('supportkpi'), src: 'sv' })); }
+  } catch (e) {}
+  render(q, kind, items, fd, rifle);
+}
+function render(q, kind, items, fd, rifle) {
+  const out = document.getElementById('out');
+  const tickets = fd.tickets || [];
+  if (!items.length && !tickets.length && !rifle) { out.innerHTML = `<div class="empty" style="margin-top:18px;">Nothing found for “${esc(q)}”.${fd.error ? ' (' + esc(fd.error) + ')' : ''}</div>`; return; }
+  // Contact details gathered from every source
+  const names = {}, emails = {}, phones = {}, addrs = {};
+  items.forEach(i => { if (i.who) names[i.who.trim()] = (names[i.who.trim()] || 0) + 1; if (i.em) emails[i.em.trim().toLowerCase()] = 1; if (i.ph) phones[i.ph.trim()] = 1; if (i.ad) addrs[String(i.ad).trim()] = 1; });
+  (fd.contacts || []).forEach(c => { if (c.name) names[c.name.trim()] = (names[c.name.trim()] || 0) + 1; if (c.email) emails[c.email.toLowerCase()] = 1; if (c.phone) phones[c.phone] = 1; });
+  const nameList = Object.entries(names).sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  const many = kind === 'text' && nameList.length > 1;
+  const counts = {}; items.forEach(i => counts[i.label || 'Survey'] = (counts[i.label || 'Survey'] || 0) + 1);
+  const tl = items.concat(tickets.map(t => ({ ic: '🎫', t: 'Freshdesk: ' + t.subject, s: 'Ticket #' + t.id + (t.tags && t.tags.length ? ' · ' + t.tags.slice(0, 3).join(', ') : ''), pill: t.status,
+      pc: /resolved|closed/i.test(t.status) ? 'good' : 'warn', d: t.created_at, url: t.url })))
+    .sort((a, b) => String(b.d || '').localeCompare(String(a.d || '')));
+  window.__tl = tl;
+  const model = rifle ? rifle.part_name : (items.find(i => i.src === 'qc') || {}).raw && items.find(i => i.src === 'qc').raw.rifle_model;
+  out.innerHTML = `<div class="grid">
+    <div>
+      ${rifle || (kind === 'serial' && model) ? `<div class="card rifle"><h2>🎯 Rifle ${esc(q)}</h2><div class="kv"><span class="k">Model</span><span>${esc(model || 'Not in the serial list')}</span>
+        <span class="k">QC checks</span><span>${items.filter(i => i.src === 'qc').length}</span><span class="k">Repairs</span><span>${items.filter(i => i.src === 'rr' || i.src === 'rq').length}</span>
+        <span class="k">RMAs</span><span>${items.filter(i => i.src === 'rma' || i.src === 'eo').length}</span></div></div>` : ''}
+      <div class="card"><h2>${many ? 'People found' : esc(nameList[0] || 'Contact')}</h2>
+        ${many ? `<div class="hint" style="margin-top:0;">Several people match “${esc(q)}”. Pick one to narrow it down:</div><div class="people">${nameList.slice(0, 12).map(n => `<button onclick="go(${esc(JSON.stringify(n))})">${esc(n)}</button>`).join('')}</div>` : ''}
+        <div class="kv" style="margin-top:${many ? '12px' : '0'};">
+          ${Object.keys(emails).length ? `<span class="k">Email</span><span>${Object.keys(emails).slice(0, 4).map(e => `<a class="open" style="font-size:13.5px;" href="#" onclick="go(${esc(JSON.stringify(e))});return false;">${esc(e)}</a>`).join('<br>')}</span>` : ''}
+          ${Object.keys(phones).length ? `<span class="k">Phone</span><span>${Object.keys(phones).slice(0, 3).map(esc).join('<br>')}</span>` : ''}
+          ${Object.keys(addrs).length ? `<span class="k">Address</span><span>${Object.keys(addrs).slice(0, 2).map(a => esc(a).replace(/\n/g, '<br>')).join('<hr style="border:none;border-top:1px solid var(--line);">')}</span>` : ''}
+          ${!many && nameList.length > 1 ? `<span class="k">Also as</span><span>${nameList.slice(1, 4).map(esc).join(', ')}</span>` : ''}
+        </div>
+        <div class="counts">${Object.entries(counts).map(([k, n]) => `<span>${esc(k)}: ${n}</span>`).join('')}${tickets.length ? `<span>Freshdesk tickets: ${tickets.length}</span>` : ''}</div>
+        ${fd.error ? `<div class="hint">${esc(fd.error)}</div>` : ''}
+      </div>
+    </div>
+    <div class="card"><h2>Timeline</h2>
+      <ul class="tl">${tl.map((i, n) => `<li><span class="ic" aria-hidden="true">${i.ic}</span>
+        <div><div class="t">${esc(i.t)}${i.pill ? `<span class="pill ${i.pc || ''}">${esc(i.pill)}</span>` : ''}</div>${i.s ? `<div class="s">${esc(i.s)}</div>` : ''}</div>
+        <div class="d">${fmt(i.d)}<br>${i.url ? `<a class="open" href="${esc(i.url)}" target="_blank" rel="noopener">Open in Freshdesk ↗</a>` : i.open ? `<button class="open" onclick="window.__tl[${n}].open()">Open ›</button>` : ''}</div></li>`).join('')}</ul>
+    </div></div>`;
+}
+async function signIn() {
+  const { error } = await sb.auth.signInWithPassword({ email: document.getElementById('em').value.trim(), password: document.getElementById('pw').value });
+  document.getElementById('aerr').textContent = error ? 'Login failed.' : '';
+}
+sb.auth.onAuthStateChange((_e, session) => { document.getElementById('auth').classList.toggle('hidden', !!session); if (session) setTimeout(() => document.getElementById('q').focus(), 50); });
+sb.auth.getSession().then(({ data }) => { if (data.session) document.getElementById('auth').classList.add('hidden'); });
+const SHELL_ORIGIN = 'https://fxairguns.netlify.app';
+window.addEventListener('message', async (event) => {
+  if (event.origin !== SHELL_ORIGIN || !event.data) return;
+  if (event.data.type === 'FX_AUTH_SESSION') await sb.auth.setSession({ access_token: event.data.access_token, refresh_token: event.data.refresh_token });
+  else if (event.data.type === 'FX_AUTH_LOGOUT') await sb.auth.signOut();
+  else if (event.data.type === 'FX_CRM_SEARCH' && event.data.q) go(String(event.data.q));
+});
+if (window.parent !== window) window.parent.postMessage({ type: 'FX_AUTH_READY' }, SHELL_ORIGIN);
+</script>
+</body>
+</html>
