@@ -452,10 +452,14 @@ function renderAccountList() {
       <input class="inp" style="flex:1;min-width:200px;" placeholder="Filter accounts" value="${esc(f.q)}" oninput="acctFilter.q=this.value;renderAccountList();this.focus();this.setSelectionRange(this.value.length,this.value.length)" aria-label="Filter accounts">
       <select class="inp" style="width:auto;" onchange="acctFilter.kind=this.value;renderAccountList()" aria-label="Kind"><option value="">Dealers and customers</option><option value="dealer" ${f.kind === 'dealer' ? 'selected' : ''}>Dealers</option><option value="customer" ${f.kind === 'customer' ? 'selected' : ''}>Customers</option></select>
       <select class="inp" style="width:auto;" onchange="acctFilter.tag=this.value;renderAccountList()" aria-label="Tag"><option value="">Any tag</option>${tags.map(t => `<option ${f.tag === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
-      <button onclick="newAccount()">＋ New account</button><button onclick="importDealers()" title="Make a dealer account for each dealer on the Release Board that doesn't have one">Add dealers from Release Board</button>
-      <button onclick="importRetail()" title="Make a customer account for each Retail / Warranty card on the Release Board">Add retail &amp; warranty customers</button>
-      <button onclick="showDuplicates()" title="Accounts whose names look like the same business or person">Find duplicates</button>
-      <button onclick="tidyNames()" title="Remove order numbers and stray FX / EO from customer names">Tidy names</button>
+      <button onclick="newAccount()">＋ New account</button>
+      <select class="inp" style="width:auto;" aria-label="Tools" onchange="const v=this.value;this.value='';if(v)window[v]()">
+        <option value="">Tools ▾</option>
+        <option value="showDuplicates">Find duplicates</option>
+        <option value="tidyNames">Tidy names</option>
+        <option value="importDealers">Catch up: dealers from Release Board</option>
+        <option value="importRetail">Catch up: retail &amp; warranty customers</option>
+      </select>
     </div>
     ${pick.size ? `<div class="acct-banner" style="margin:0 0 10px;flex-wrap:wrap;"><span><b>${pick.size} selected</b></span><span style="display:flex;gap:6px;flex-wrap:wrap;">
       <button onclick="bulkKind('customer')">👤 Make customer</button><button onclick="bulkKind('dealer')">🏪 Make dealer</button>
@@ -465,7 +469,8 @@ function renderAccountList() {
     ${list.length ? `<table class="list"><thead><tr><th style="width:28px;"><input type="checkbox" aria-label="Select all shown" ${list.length && list.every(a => pick.has(a.id)) ? 'checked' : ''} onchange="(window.__shown||[]).forEach(id=>this.checked?pick.add(id):pick.delete(id));renderAccountList()"></th><th>Name</th><th>Kind</th><th>Tags</th><th>Email</th><th>Phone</th></tr></thead><tbody>${list.map(a => `<tr class="click" tabindex="0" onclick="openAccount('${a.id}')" onkeydown="if(event.key==='Enter')openAccount('${a.id}')">
       <td onclick="event.stopPropagation()"><input type="checkbox" aria-label="Select ${esc(a.name)}" ${pick.has(a.id) ? 'checked' : ''} onchange="this.checked?pick.add('${a.id}'):pick.delete('${a.id}');renderAccountList()"></td>
       <td><b>${esc(a.name)}</b>${a.aliases.length ? `<div class="hint" style="margin:0;">also: ${esc(a.aliases.slice(0, 3).join(', '))}${a.aliases.length > 3 ? '…' : ''}</div>` : ''}</td><td>${a.kind === 'dealer' ? '🏪 Dealer' : '👤 Customer'}</td><td>${a.tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</td><td>${esc(a.emails[0] || '')}</td><td>${esc(a.phones[0] || '')}</td></tr>`).join('')}</tbody></table>`
-      : `<div class="empty">${accounts.length ? 'No accounts match.' : 'No accounts yet. Search for a customer and click “Save as account”, or add the dealers from the Release Board.'}</div>`}
+      : `<div class="empty">${accounts.length ? 'No accounts match.' : 'No accounts yet. They’re created automatically from Release cards, repairs and RMAs (run 56-crm-auto-link.sql), or search for a customer and click “Save as account”.'}</div>`}
+    <div class="hint">New customers and dealers are added automatically from Release cards, repairs, RMAs and EO RMA lines.</div>
   </div>`;
 }
 async function newAccount() {
@@ -510,6 +515,10 @@ async function openAccount(id) {
     const kind = kindOf(term), lists = await Promise.all(SOURCES.map(src => searchSource(src, term, kind)));
     lists.flat().forEach(i => { const k = i.src + ':' + (i.raw && i.raw.id); if (!seen.has(k)) { seen.add(k); items.push(i); } });
   }));
+  await Promise.all(SOURCES.filter(src => ['rr', 'rq', 'rma', 'eo', 'rel'].includes(src.key)).map(async src => {
+    try { const { data } = await sb.from(src.table).select(src.cols).eq('crm_account_id', a.id).limit(300);
+      (data || []).filter(r => !src.extra || src.extra(r)).forEach(r => { const k = src.key + ':' + r.id; if (!seen.has(k)) { seen.add(k); items.push(Object.assign(src.row(r), { src: src.key, label: src.label, raw: r })); } }); } catch (e) {}
+  }));
   for (const term of a.emails.length ? a.emails.slice(0, 3) : [a.name]) {
     const fd = await freshdesk(term); (fd.contacts || []).forEach(c => fdAll.contacts.push(c));
     (fd.tickets || []).forEach(t => { if (!fdAll.tickets.some(x => x.id === t.id)) fdAll.tickets.push(t); });
@@ -540,7 +549,7 @@ function acctHeaderHtml(a) {
         <label class="lbl" for="a-phones">Phones</label><input id="a-phones" class="inp" value="${list(a.phones)}" onblur="acctSave({phones:this.value.split(/[,;]+/).map(x=>x.trim()).filter(Boolean)})">
         <label class="lbl" for="a-aliases">Also appears as <span class="hint">(other names on orders, RMAs or tickets)</span></label><input id="a-aliases" class="inp" value="${list(a.aliases)}" onblur="acctSave({aliases:this.value.split(/,/).map(x=>x.trim()).filter(Boolean)})">
         <label class="lbl" for="a-addr">Address</label><textarea id="a-addr" class="inp" style="min-height:50px;" onblur="acctSave({address:this.value.trim()||null})">${esc(a.address || '')}</textarea>
-        <div style="display:flex;justify-content:space-between;margin-top:10px;"><span class="hint" style="margin:0;">Added by ${esc(nameOfEmail(a.created_by))} · ${fmt(a.created_at)}</span><button onclick="acctDelete()" style="font-size:12px;padding:4px 10px;">Delete account</button></div>
+        <div style="display:flex;justify-content:space-between;margin-top:10px;"><span class="hint" style="margin:0;">${a.created_by === 'auto' ? 'Added automatically' : 'Added by ' + esc(nameOfEmail(a.created_by))} · ${fmt(a.created_at)}${(a.sources || []).length ? ' · from ' + esc(a.sources.join(', ')) : ''}</span><button onclick="acctDelete()" style="font-size:12px;padding:4px 10px;">Delete account</button></div>
       </div>
       <div class="card"><h2>Follow-ups</h2><div id="acct-fu"><div class="hint">Loading…</div></div>
         <div class="row2" style="margin-top:8px;"><input id="fu-title" class="inp" placeholder="e.g. Call about the Q1 order" aria-label="Follow-up"><input id="fu-due" class="inp" type="date" aria-label="Due date"></div>
