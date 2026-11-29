@@ -316,17 +316,41 @@ function notesContact(notes) {
 }
 // The customer's name on a Retail / Warranty card: from the title ("Warranty – Kao Xiong"), or for
 // "Retail customer" cards from the first line of the notes ("TIMOTHY BIENIOSEK" → Timothy Bieniosek)
+// "FX1868 ETHAN ESPLIN" / "EO-1894 - Larry Brazell" / "Fx Ethan Esplin" → "ETHAN ESPLIN" / "Larry Brazell" / "Ethan Esplin"
+function cleanPersonName(n) {
+  return String(n || '')
+    .replace(/\b[A-Za-z]{0,4}[-#]?\d[\w-]*\b/g, ' ')          // order / ticket numbers: FX1868, EO-1894, G1877, #34512
+    .replace(/^(\s*(fx|eo|fx airguns|element optics|order|ord|so|po)\b[\s:#.,-]*)+/i, ' ')   // leading FX / EO / Order
+    .replace(/(\s+(fx|eo)\b)+\s*$/i, ' ')                        // trailing FX / EO
+    .replace(/[^A-Za-z'’. -]/g, ' ').replace(/\s+/g, ' ').replace(/^[ .'’-]+|[ .'’-]+$/g, '').trim();
+}
 function cardPerson(card) {
   const title = String(card.dealer_name || '').trim();
-  let person = title.replace(/^(retail|warranty)\s*(customer)?\s*[-–—:|\/,.]*\s*/i, '').trim();
+  let person = cleanPersonName(title.replace(/^(retail|warranty)\s*(customer)?\s*[-–—:|\/,.]*\s*/i, ''));
   if (!person) {
-    const first = notesText(card.notes).split(/\r?\n/).map(x => x.trim()).find(x => x && !/^(eo-|ship\s*to|phone|email|order|tracking|invoice|note)/i.test(x)) || '';
-    const cand = first.replace(/[^A-Za-z'’. -]/g, ' ').replace(/\s+/g, ' ').trim();
+    const first = notesText(card.notes).split(/\r?\n/).map(x => x.trim()).find(x => x && !/^(eo-\d+:|ship\s*to|phone|email|tracking|invoice|note)/i.test(x)) || '';
+    const cand = cleanPersonName(first);
     if (/^[A-Za-z'’.-]{2,}( [A-Za-z'’.-]{1,}){1,3}$/.test(cand) && first.length <= 40) person = cand;
   }
   if (!person || person.length < 3) return '';
   return person === person.toUpperCase() || person === person.toLowerCase()
     ? person.toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase()).replace(/\bMc([a-z])/g, (m, c) => 'Mc' + c.toUpperCase()) : person;
+}
+async function tidyNames() {
+  const tc = n => (n === n.toUpperCase() || n === n.toLowerCase()) ? n.toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase()).replace(/\bMc([a-z])/g, (m, c) => 'Mc' + c.toUpperCase()) : n;
+  const changes = accounts.filter(a => a.kind === 'customer').map(a => {
+    const clean = tc(cleanPersonName(a.name));
+    return clean && clean.length >= 3 && clean !== a.name ? { a, clean } : null; }).filter(Boolean);
+  if (!changes.length) return alert('Customer names already look tidy.');
+  if (!confirm('Tidy ' + changes.length + ' customer name' + (changes.length === 1 ? '' : 's') + '? The old name is kept under “also appears as”, so their history still shows.\n\n' +
+    changes.slice(0, 20).map(c => c.a.name + '  →  ' + c.clean).join('\n') + (changes.length > 20 ? '\n…' : ''))) return;
+  for (const c of changes) {
+    const aliases = [...new Set(c.a.aliases.concat(c.a.name))].filter(x => x !== c.clean);
+    await sb.from('crm_accounts').update({ name: c.clean, aliases }).eq('id', c.a.id);
+  }
+  await loadAccounts();
+  if (dupGroups().length && confirm('Done. Some tidied names now match other accounts. Open “Find duplicates” to merge them?')) return showDuplicates();
+  renderAccountList();
 }
 async function importRetail() {
   const { data, error } = await allCardNames();
@@ -431,6 +455,7 @@ function renderAccountList() {
       <button onclick="newAccount()">＋ New account</button><button onclick="importDealers()" title="Make a dealer account for each dealer on the Release Board that doesn't have one">Add dealers from Release Board</button>
       <button onclick="importRetail()" title="Make a customer account for each Retail / Warranty card on the Release Board">Add retail &amp; warranty customers</button>
       <button onclick="showDuplicates()" title="Accounts whose names look like the same business or person">Find duplicates</button>
+      <button onclick="tidyNames()" title="Remove order numbers and stray FX / EO from customer names">Tidy names</button>
     </div>
     ${pick.size ? `<div class="acct-banner" style="margin:0 0 10px;flex-wrap:wrap;"><span><b>${pick.size} selected</b></span><span style="display:flex;gap:6px;flex-wrap:wrap;">
       <button onclick="bulkKind('customer')">👤 Make customer</button><button onclick="bulkKind('dealer')">🏪 Make dealer</button>
