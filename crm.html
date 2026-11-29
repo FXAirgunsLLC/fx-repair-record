@@ -268,6 +268,46 @@ async function saveAsAccount() {
 function setTab(t) { document.getElementById('tab-search').classList.toggle('on', t === 'search'); document.getElementById('tab-accts').classList.toggle('on', t !== 'search'); document.getElementById('search-area').style.display = t === 'search' ? '' : 'none'; }
 function showSearch() { setTab('search'); if (lastSearch) { render(lastSearch.q, lastSearch.kind, lastSearch.items, lastSearch.fd, null); accountBanner(); } else document.getElementById('out').innerHTML = ''; }
 let acctFilter = { q: '', kind: '', tag: '' }, pick = new Set();
+async function bulkKind(kind) {
+  const ids = [...pick]; if (!ids.length) return;
+  const { error } = await sb.from('crm_accounts').update({ kind }).in('id', ids);
+  if (error) return alert('Not saved: ' + error.message);
+  pick.clear(); await loadAccounts(); renderAccountList();
+}
+async function bulkTag(tag) {
+  const sel = accounts.filter(a => pick.has(a.id)); if (!sel.length || !tag) return;
+  for (const a of sel) if (!a.tags.includes(tag)) await sb.from('crm_accounts').update({ tags: a.tags.concat(tag) }).eq('id', a.id);
+  await loadAccounts(); renderAccountList();
+}
+async function bulkDelete() {
+  const ids = [...pick]; if (!ids.length) return;
+  if (!confirm('Delete ' + ids.length + ' account' + (ids.length === 1 ? '' : 's') + ' and their notes? Their history in the other apps isn’t touched; follow-up tasks stay in Tasks.')) return;
+  const { error } = await sb.from('crm_accounts').delete().in('id', ids);
+  if (error) return alert(error.message);
+  pick.clear(); await loadAccounts(); renderAccountList();
+}
+// Retail / Warranty cards on the Release Board are individual customers: "Retail - John Smith" → John Smith
+async function importRetail() {
+  const { data, error } = await sb.from('outbound_shipments').select('dealer_name').limit(5000);
+  if (error) return alert(error.message);
+  const have = new Set(accounts.flatMap(a => [a.name].concat(a.aliases)).map(dupKey));
+  const byKey = {};
+  (data || []).map(r => String(r.dealer_name || '').trim()).filter(n => /^(retail|warranty)\b/i.test(n)).forEach(card => {
+    const person = card.replace(/^(retail|warranty)\s*[-–—:|]*\s*/i, '').trim();
+    if (!person || person.length < 3) return;
+    const k = dupKey(person); if (!k || have.has(k)) return;
+    const g = byKey[k] || (byKey[k] = { names: {}, cards: new Set() }); g.names[person] = (g.names[person] || 0) + 1; g.cards.add(card);
+  });
+  const groups = Object.values(byKey).map(g => { const names = Object.keys(g.names).sort((x, y) => g.names[y] - g.names[x]); return { name: names[0], aliases: names.slice(1).concat([...g.cards]) }; })
+    .sort((x, y) => x.name.localeCompare(y.name));
+  if (!groups.length) return alert('Every Retail / Warranty customer on the Release Board already has an account.');
+  if (!confirm('Create ' + groups.length + ' customer account' + (groups.length === 1 ? '' : 's') + ' from Retail / Warranty cards?\n\n' + groups.slice(0, 25).map(g => g.name).join('\n') + (groups.length > 25 ? '\n…' : ''))) return;
+  for (let i = 0; i < groups.length; i += 200) {
+    const { error: e2 } = await sb.from('crm_accounts').insert(groups.slice(i, i + 200).map(g => ({ kind: 'customer', name: g.name, aliases: g.aliases })));
+    if (e2) return alert('Stopped: ' + e2.message);
+  }
+  await loadAccounts(); renderAccountList();
+}
 // Names that are probably the same business or person: "Utah Airguns LLC" = "UTAH AIRGUNS" = "Utah Airguns, Inc."
 function dupKey(n) {
   return lc(n).replace(/&/g, ' and ').replace(/[^a-z0-9 ]/g, ' ').replace(/\b(the|llc|l l c|inc|incorporated|co|corp|corporation|ltd|limited|company|dealer)\b/g, ' ').replace(/\s+/g, '').trim();
@@ -339,16 +379,22 @@ function renderAccountList() {
   const tags = [...new Set(accounts.flatMap(a => a.tags))].sort();
   const f = acctFilter, list = accounts.filter(a => (!f.kind || a.kind === f.kind) && (!f.tag || a.tags.includes(f.tag)) &&
     (!f.q || [a.name].concat(a.aliases, a.emails, a.phones).some(x => lc(x).includes(lc(f.q)))));
+  window.__shown = list.map(a => a.id);
   document.getElementById('out').innerHTML = `<div class="card" style="margin-top:18px;">
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
       <input class="inp" style="flex:1;min-width:200px;" placeholder="Filter accounts" value="${esc(f.q)}" oninput="acctFilter.q=this.value;renderAccountList();this.focus();this.setSelectionRange(this.value.length,this.value.length)" aria-label="Filter accounts">
       <select class="inp" style="width:auto;" onchange="acctFilter.kind=this.value;renderAccountList()" aria-label="Kind"><option value="">Dealers and customers</option><option value="dealer" ${f.kind === 'dealer' ? 'selected' : ''}>Dealers</option><option value="customer" ${f.kind === 'customer' ? 'selected' : ''}>Customers</option></select>
       <select class="inp" style="width:auto;" onchange="acctFilter.tag=this.value;renderAccountList()" aria-label="Tag"><option value="">Any tag</option>${tags.map(t => `<option ${f.tag === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
       <button onclick="newAccount()">＋ New account</button><button onclick="importDealers()" title="Make a dealer account for each dealer on the Release Board that doesn't have one">Add dealers from Release Board</button>
+      <button onclick="importRetail()" title="Make a customer account for each Retail / Warranty card on the Release Board">Add retail &amp; warranty customers</button>
       <button onclick="showDuplicates()" title="Accounts whose names look like the same business or person">Find duplicates</button>
     </div>
-    ${pick.size ? `<div class="acct-banner" style="margin:0 0 10px;"><span><b>${pick.size} selected.</b> Merge them into one account: names, emails, phones, tags, notes and follow-ups are all kept.</span><span style="display:flex;gap:6px;"><button class="main-btn" onclick="mergePicked()" ${pick.size < 2 ? 'disabled' : ''}>Merge</button><button onclick="pick.clear();renderAccountList()">Clear</button></span></div>` : ''}
-    ${list.length ? `<table class="list"><thead><tr><th style="width:28px;"><span class="sr-only">Select</span></th><th>Name</th><th>Kind</th><th>Tags</th><th>Email</th><th>Phone</th></tr></thead><tbody>${list.map(a => `<tr class="click" tabindex="0" onclick="openAccount('${a.id}')" onkeydown="if(event.key==='Enter')openAccount('${a.id}')">
+    ${pick.size ? `<div class="acct-banner" style="margin:0 0 10px;flex-wrap:wrap;"><span><b>${pick.size} selected</b></span><span style="display:flex;gap:6px;flex-wrap:wrap;">
+      <button onclick="bulkKind('customer')">👤 Make customer</button><button onclick="bulkKind('dealer')">🏪 Make dealer</button>
+      <select class="inp" style="width:auto;padding:6px 8px;" onchange="if(this.value==='__new'){const t=prompt('New tag:');if(t)bulkTag(t.trim())}else if(this.value)bulkTag(this.value);this.value=''" aria-label="Add a tag to the selected accounts"><option value="">＋ Add tag…</option>${TAG_SUGGEST.map(t => `<option>${esc(t)}</option>`).join('')}<option value="__new">Other…</option></select>
+      <button onclick="mergePicked()" ${pick.size < 2 ? 'disabled' : ''} title="Combine into one account, keeping every name, email, note and follow-up">Merge</button>
+      <button onclick="bulkDelete()">Delete</button><button onclick="pick.clear();renderAccountList()">Clear</button></span></div>` : ''}
+    ${list.length ? `<table class="list"><thead><tr><th style="width:28px;"><input type="checkbox" aria-label="Select all shown" ${list.length && list.every(a => pick.has(a.id)) ? 'checked' : ''} onchange="(window.__shown||[]).forEach(id=>this.checked?pick.add(id):pick.delete(id));renderAccountList()"></th><th>Name</th><th>Kind</th><th>Tags</th><th>Email</th><th>Phone</th></tr></thead><tbody>${list.map(a => `<tr class="click" tabindex="0" onclick="openAccount('${a.id}')" onkeydown="if(event.key==='Enter')openAccount('${a.id}')">
       <td onclick="event.stopPropagation()"><input type="checkbox" aria-label="Select ${esc(a.name)}" ${pick.has(a.id) ? 'checked' : ''} onchange="this.checked?pick.add('${a.id}'):pick.delete('${a.id}');renderAccountList()"></td>
       <td><b>${esc(a.name)}</b>${a.aliases.length ? `<div class="hint" style="margin:0;">also: ${esc(a.aliases.slice(0, 3).join(', '))}${a.aliases.length > 3 ? '…' : ''}</div>` : ''}</td><td>${a.kind === 'dealer' ? '🏪 Dealer' : '👤 Customer'}</td><td>${a.tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</td><td>${esc(a.emails[0] || '')}</td><td>${esc(a.phones[0] || '')}</td></tr>`).join('')}</tbody></table>`
       : `<div class="empty">${accounts.length ? 'No accounts match.' : 'No accounts yet. Search for a customer and click “Save as account”, or add the dealers from the Release Board.'}</div>`}
