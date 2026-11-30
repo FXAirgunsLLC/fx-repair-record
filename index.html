@@ -264,6 +264,7 @@ const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJ
 // Two clients: authClient only handles this page's own sign-in (standalone, or the backup form);
 // sb reads and writes data with whichever login is in use: inside the Unified Shell, the Shell's
 // (see SINGLE SIGN-ON at the bottom), which this page never renews on its own.
+const SHELL_ORIGIN = 'https://fxairguns.netlify.app';
 const EMBEDDED = window.parent !== window;
 let shellToken = null, shellTokenExp = 0;
 function jwtPayload(t) { try { return JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))); } catch (e) { return {}; } }
