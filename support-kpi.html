@@ -65,7 +65,20 @@
 </main>
 <script>
 const SB_URL = 'https://rhvmzaljkgqnwjcstnen.supabase.co', SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJodm16YWxqa2dxbndqY3N0bmVuIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODE3MTA0OTksImV4cCI6MjA5NzI4NjQ5OX0.3qPGkA9tyvTDWqPQrBjJUnp9_PzNxBJQ-NCv2dUo2DE';
-const sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { autoRefreshToken: (window.parent === window) } });
+// Two clients: authClient only handles this page's own sign-in (standalone, or the backup form);
+// sb reads data with whichever login is in use: inside the Unified Shell, the Shell's
+// (see SINGLE SIGN-ON at the bottom), which this page never renews on its own.
+const SHELL_ORIGIN = 'https://fxairguns.netlify.app';
+const EMBEDDED = window.parent !== window;
+let shellToken = null, shellTokenExp = 0;
+function jwtPayload(t) { try { return JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))); } catch (e) { return {}; } }
+const authClient = window.supabase.createClient(SB_URL, SB_KEY);
+async function currentToken() {
+  if (shellToken) return shellToken;
+  const { data } = await authClient.auth.getSession();
+  return data && data.session ? data.session.access_token : '';
+}
+const sb = window.supabase.createClient(SB_URL, SB_KEY, { accessToken: async () => (await currentToken()) || SB_KEY });
 const FD = 'https://fxairguns.freshdesk.com/a/tickets/';
 let rows = [], loaded = false;
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -174,22 +187,54 @@ function exportXlsx() {
   const sc = document.createElement('script'); sc.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'; sc.onload = go; document.head.appendChild(sc);
 }
 async function signIn() {
-  const { error } = await sb.auth.signInWithPassword({ email: document.getElementById('em').value.trim(), password: document.getElementById('pw').value });
+  const { error } = await authClient.auth.signInWithPassword({ email: document.getElementById('em').value.trim(), password: document.getElementById('pw').value });
   document.getElementById('aerr').textContent = error ? 'Login failed.' : '';
 }
 let started = false;
-sb.auth.onAuthStateChange((_e, session) => {
+function onSession(session) {
   document.getElementById('auth').classList.toggle('hidden', !!session);
   if (session && !started) { started = true; load(); sb.channel('kpi').on('postgres_changes', { event: '*', schema: 'public', table: 'support_surveys' }, () => load()).subscribe(); }
+}
+function useShellToken(tok) {
+  const p = jwtPayload(tok);
+  shellToken = tok; shellTokenExp = (p.exp || 0) * 1000;
+  try { sb.realtime.setAuth(tok); } catch (e) {}
+  onSession({ access_token: tok, user: { email: p.email || '' } });
+}
+function onShellLogout() { try { sb.realtime.setAuth(SB_KEY); } catch (e) {} }
+authClient.auth.onAuthStateChange((_e, session) => {
+  if (shellToken) return;                 // inside the Shell, the Shell's login is the one in use
+  if (session) { try { sb.realtime.setAuth(session.access_token); } catch (e) {} }
+  onSession(session);
 });
-sb.auth.getSession().then(({ data }) => { if (data.session) { document.getElementById('auth').classList.add('hidden'); if (!started) { started = true; load(); } } });
-const SHELL_ORIGIN = 'https://fxairguns.netlify.app';
-window.addEventListener('message', async (event) => {
+if (!EMBEDDED) {
+  authClient.auth.getSession().then(({ data }) => { if (data.session) { try { sb.realtime.setAuth(data.session.access_token); } catch (e) {} } onSession(data.session); });
+} else {
+  // Old logins saved inside this frame are what caused the "log in to every app" loop: clear them
+  authClient.auth.signOut({ scope: 'local' }).catch(() => {});
+  const _h = document.querySelector('#auth .authbox b'), _box = document.querySelector('#auth .authbox');
+  if (_h) _h.textContent = 'Signing you in…';
+  if (_box) _box.querySelectorAll('input,button').forEach(el => { el.style.display = 'none'; });
+  setTimeout(() => {
+    if (shellToken) return;
+    if (_h) _h.textContent = 'Support KPIs';
+    if (_box) _box.querySelectorAll('input,button').forEach(el => { el.style.display = ''; });
+  }, 8000);
+}
+// ── SINGLE SIGN-ON (inside the Unified Shell) ──────────────────────
+// The Shell sends its login; this app only uses it and never renews it. A few minutes before
+// it runs out, the app asks the Shell again, and the Shell renews it.
+function askShellForLogin() { if (EMBEDDED) window.parent.postMessage({ type: 'FX_AUTH_READY' }, SHELL_ORIGIN); }
+window.addEventListener('message', (event) => {
   if (event.origin !== SHELL_ORIGIN || !event.data) return;
-  if (event.data.type === 'FX_AUTH_SESSION') await sb.auth.setSession({ access_token: event.data.access_token, refresh_token: event.data.refresh_token });
-  else if (event.data.type === 'FX_AUTH_LOGOUT') await sb.auth.signOut();
+  if (event.data.type === 'FX_AUTH_SESSION' && event.data.access_token) useShellToken(event.data.access_token);
+  else if (event.data.type === 'FX_AUTH_LOGOUT') { shellToken = null; shellTokenExp = 0; onShellLogout(); document.getElementById('auth').classList.remove('hidden'); }
 });
-if (window.parent !== window) window.parent.postMessage({ type: 'FX_AUTH_READY' }, SHELL_ORIGIN);
+if (EMBEDDED) {
+  askShellForLogin();
+  setInterval(() => { if (shellToken && shellTokenExp - Date.now() < 5 * 60 * 1000) askShellForLogin(); }, 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && shellToken && shellTokenExp - Date.now() < 10 * 60 * 1000) askShellForLogin(); });
+}
 </script>
 </body>
 </html>
