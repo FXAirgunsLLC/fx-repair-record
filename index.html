@@ -261,8 +261,21 @@ input.need{border-color:var(--warn);background:var(--warn-soft)}
 // ── CONFIG ──────────────────────────────────────────────
 const SB_URL = 'https://rhvmzaljkgqnwjcstnen.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJodm16YWxqa2dxbndqY3N0bmVuIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODE3MTA0OTksImV4cCI6MjA5NzI4NjQ5OX0.3qPGkA9tyvTDWqPQrBjJUnp9_PzNxBJQ-NCv2dUo2DE';
-// Inside the Unified Shell, the Shell renews the login; standalone, this page does.
-const sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { autoRefreshToken: (window.parent === window) } });
+// Two clients: authClient only handles this page's own sign-in (standalone, or the backup form);
+// sb reads and writes data with whichever login is in use: inside the Unified Shell, the Shell's
+// (see SINGLE SIGN-ON at the bottom), which this page never renews on its own.
+const EMBEDDED = window.parent !== window;
+let shellToken = null, shellTokenExp = 0;
+function jwtPayload(t) { try { return JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))); } catch (e) { return {}; } }
+const authClient = window.supabase.createClient(SB_URL, SB_KEY);
+async function currentToken() {
+  if (shellToken) return shellToken;
+  const { data } = await authClient.auth.getSession();
+  return data && data.session ? data.session.access_token : '';
+}
+// For the FX server buttons: the login in use, shaped like getSession()'s answer
+async function fxSession() { const t = await currentToken(); return { data: { session: t ? { access_token: t } : null } }; }
+const sb = window.supabase.createClient(SB_URL, SB_KEY, { accessToken: async () => (await currentToken()) || SB_KEY });
 const SERVER = 'https://fx-tracking-server.onrender.com';
 const STEPS = ['Received', 'Assessment', 'Quote', 'Repair', 'QC', 'Ready to ship', 'Shipped'];
 // Repair and testing are one step (stored as "Repair"). Older records at "Testing" count as "Repair".
@@ -718,7 +731,7 @@ async function nrFillFromFreshdesk() {
   nrFdLast = id;
   hint.textContent = 'Reading ticket #' + id + ' in Freshdesk… (a few seconds; the first lookup of the day can take up to a minute)';
   try {
-    const { data: s } = await sb.auth.getSession();
+    const { data: s } = await fxSession();
     const res = await fetch(SERVER + '/freshdesk-intake', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (s && s.session ? s.session.access_token : '') },
       body: JSON.stringify({ id, reasons: [] }) });
     const t = await res.json().catch(() => ({}));
@@ -861,7 +874,7 @@ async function prefill(id, quiet) {
   const r = records.find(x => x.id === id); if (!r || prefillBusy) return;
   prefillBusy = true; setPrefillStatus('Reading the Freshdesk ticket and the serial lookup… (can take up to a minute)');
   try {
-    const { data: s } = await sb.auth.getSession();
+    const { data: s } = await fxSession();
     const token = s && s.session ? s.session.access_token : '';
     const known = {}; FIELDS.forEach(([k]) => { if (r[k]) known[k] = r[k]; });
     const res = await fetch(SERVER + '/repair-record-prefill', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
@@ -1547,7 +1560,7 @@ async function rewrite(id) {
   if (String(d.text || '').trim() && !confirm('Replace what the customer will see with new wording?')) return;
   btn.disabled = true; msg.textContent = 'Rewriting…';
   try {
-    const { data: s } = await sb.auth.getSession();
+    const { data: s } = await fxSession();
     const res = await fetch(SERVER + '/rewrite-for-customer', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (s && s.session ? s.session.access_token : '') },
       body: JSON.stringify({ text: notes, section: id === 'W' ? 'Work performed' : id + ' ' + (SECTIONS.find(x => x.id === id) || {}).title }) });
     const out = await res.json().catch(() => ({}));
@@ -1791,7 +1804,7 @@ async function partsShot(file) {
   try {
     if (!partsLoaded) await loadParts();
     const { blob, type } = await shrinkShot(file);
-    const { data: ss } = await sb.auth.getSession();
+    const { data: ss } = await fxSession();
     const res = await fetch(SERVER + '/read-parts', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (ss && ss.session ? ss.session.access_token : '') },
       body: JSON.stringify({ image_base64: await blobToBase64(blob), media_type: type }) });
     const out = await res.json().catch(() => ({}));
@@ -1996,7 +2009,7 @@ async function useScreenshot(photoId, i) {
 }
 async function readInto(i, dataUrl) {
   const r = curRec(), s = testsOf(r).strings[i];
-  const { data: ss } = await sb.auth.getSession();
+  const { data: ss } = await fxSession();
   const res = await fetch(SERVER + '/read-chrono', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (ss && ss.session ? ss.session.access_token : '') },
     body: JSON.stringify({ image_base64: dataUrl, media_type: 'image/jpeg' }) });
   const out = await res.json().catch(() => ({}));
@@ -2222,7 +2235,7 @@ function shipBox(r) {
 // The server talks to ShipStation; the app collects the address and box, shows the prices and the label.
 const LABEL_CARRIERS = ['FedEx', 'UPS', 'USPS'];
 async function api(path, body) {
-  const { data: s } = await sb.auth.getSession();
+  const { data: s } = await fxSession();
   const res = await fetch(SERVER + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (s && s.session ? s.session.access_token : '') }, body: JSON.stringify(body || {}) });
   const out = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(out.error || 'failed (' + res.status + ')');
@@ -2430,7 +2443,7 @@ async function checkShipNow() {
   const r = curRec(); if (!r) return;
   const b = document.getElementById('chk-btn'); if (b) { b.disabled = true; b.textContent = 'Checking…'; }
   try {
-    const { data: s } = await sb.auth.getSession();
+    const { data: s } = await fxSession();
     const res = await fetch(SERVER + '/repair-record/check-shipment', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (s && s.session ? s.session.access_token : '') }, body: JSON.stringify({ record_id: r.id }) });
     const out = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(out.error || 'failed (' + res.status + ')');
@@ -2461,7 +2474,7 @@ async function sendSurveyNow() {
   const r = curRec(); if (!r) return;
   const b = document.getElementById('sv-btn'); if (b) { b.disabled = true; b.textContent = 'Sending…'; }
   try {
-    const { data: s } = await sb.auth.getSession();
+    const { data: s } = await fxSession();
     const res = await fetch(SERVER + '/repair-record/send-survey', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (s && s.session ? s.session.access_token : '') }, body: JSON.stringify({ record_id: r.id }) });
     const out = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(out.error || 'failed (' + res.status + ')');
@@ -2531,7 +2544,7 @@ async function sendReport(noTracking) {
   try {
     const uri = await makePdf(r, 'data');
     note.textContent = 'Sending to Freshdesk…';
-    const { data: s } = await sb.auth.getSession();
+    const { data: s } = await fxSession();
     const res = await fetch(SERVER + '/repair-record/send-report', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (s && s.session ? s.session.access_token : '') },
       body: JSON.stringify({ record_id: r.id, message: msg, filename: reportFileName(r), pdf_base64: String(uri).split(',')[1], tracking: noTracking ? '' : (r.return_tracking || '') }) });
     const out = await res.json().catch(() => ({}));
@@ -2675,7 +2688,7 @@ async function qRewrite() {
   if (String(quoteOf(r).summary || '').trim() && !confirm('Replace “What we found” with new wording?')) return;
   b.disabled = true; msg.textContent = 'Writing…';
   try {
-    const { data: s } = await sb.auth.getSession();
+    const { data: s } = await fxSession();
     const res = await fetch(SERVER + '/rewrite-for-customer', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (s && s.session ? s.session.access_token : '') },
       body: JSON.stringify({ text: notes, section: 'Repair quote: what we found and what the repair involves' }) });
     const out = await res.json().catch(() => ({}));
@@ -2971,28 +2984,58 @@ function onSession(s) {
   if (s) { document.getElementById('auth').classList.add('hidden'); me = (s.user.email || '').toLowerCase(); document.getElementById('user-email').textContent = me; setTimeout(launch, 0); }
   else document.getElementById('auth').classList.remove('hidden');
 }
-sb.auth.onAuthStateChange((_e, s) => onSession(s));
-sb.auth.getSession().then(({ data }) => onSession(data.session));
+function useShellToken(tok) {
+  const p = jwtPayload(tok);
+  shellToken = tok; shellTokenExp = (p.exp || 0) * 1000;
+  try { sb.realtime.setAuth(tok); } catch (e) {}
+  onSession({ access_token: tok, user: { email: p.email || '' } });
+}
+function onShellLogout() { try { sb.realtime.setAuth(SB_KEY); } catch (e) {} }
+authClient.auth.onAuthStateChange((_evt, session) => {
+  if (shellToken) return;                 // inside the Shell, the Shell's login is the one in use
+  if (session) { try { sb.realtime.setAuth(session.access_token); } catch (e) {} }
+  onSession(session);
+});
+if (!EMBEDDED) {
+  authClient.auth.getSession().then(({ data }) => { if (data.session) { try { sb.realtime.setAuth(data.session.access_token); } catch (e) {} } onSession(data.session); });
+} else {
+  // Old logins saved inside this frame are what caused the "log in to every app" loop: clear them
+  authClient.auth.signOut({ scope: 'local' }).catch(() => {});
+  const _h = document.querySelector('#auth h1'), _box = document.querySelector('#auth .auth-box');
+  if (_h) _h.textContent = 'Signing you in…';
+  if (_box) _box.querySelectorAll('input,button').forEach(el => { el.style.display = 'none'; });
+  setTimeout(() => {
+    if (shellToken) return;
+    if (_h) _h.textContent = 'Repair Record';
+    if (_box) _box.querySelectorAll('input,button').forEach(el => { el.style.display = ''; });
+  }, 8000);
+}
 async function signIn() {
   const email = document.getElementById('auth-email').value.trim(), password = document.getElementById('auth-password').value;
   const err = document.getElementById('auth-err'); err.textContent = '';
   if (!email || !password) { err.textContent = 'Enter your email and password.'; return; }
-  const { error } = await sb.auth.signInWithPassword({ email, password });
+  const { error } = await authClient.auth.signInWithPassword({ email, password });
   if (error) err.textContent = 'Login failed. Check your email and password.';
 }
 document.getElementById('auth-password').addEventListener('keydown', e => { if (e.key === 'Enter') signIn(); });
-async function signOut() { await sb.auth.signOut(); location.reload(); }
+async function signOut() { await authClient.auth.signOut({ scope: 'local' }); location.reload(); }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 window.addEventListener('resize', hideSugg);
 
-// ── Single sign-on with the Unified Shell ───────────────
-const SHELL_ORIGIN = 'https://fxairguns.netlify.app';
-window.addEventListener('message', async (event) => {
+// ── SINGLE SIGN-ON (inside the Unified Shell) ──────────────────────
+// The Shell sends its login; this app only uses it and never renews it. A few minutes before
+// it runs out, the app asks the Shell again, and the Shell renews it.
+function askShellForLogin() { if (EMBEDDED) window.parent.postMessage({ type: 'FX_AUTH_READY' }, SHELL_ORIGIN); }
+window.addEventListener('message', (event) => {
   if (event.origin !== SHELL_ORIGIN || !event.data) return;
-  if (event.data.type === 'FX_AUTH_SESSION') await sb.auth.setSession({ access_token: event.data.access_token, refresh_token: event.data.refresh_token });
-  else if (event.data.type === 'FX_AUTH_LOGOUT') await sb.auth.signOut();
+  if (event.data.type === 'FX_AUTH_SESSION' && event.data.access_token) useShellToken(event.data.access_token);
+  else if (event.data.type === 'FX_AUTH_LOGOUT') { shellToken = null; shellTokenExp = 0; onShellLogout(); document.getElementById('auth').classList.remove('hidden'); }
 });
-if (window.parent !== window) window.parent.postMessage({ type: 'FX_AUTH_READY' }, SHELL_ORIGIN);
+if (EMBEDDED) {
+  askShellForLogin();
+  setInterval(() => { if (shellToken && shellTokenExp - Date.now() < 5 * 60 * 1000) askShellForLogin(); }, 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && shellToken && shellTokenExp - Date.now() < 10 * 60 * 1000) askShellForLogin(); });
+}
 </script>
 </body>
 </html>
