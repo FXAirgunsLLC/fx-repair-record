@@ -110,7 +110,7 @@ const SOURCES = [
     name: ['customer_name'], email: ['customer_email'], phone: ['customer_phone'], ticket: ['ticket_number'], serial: ['serial_number'], extra: r => r.process !== 'new',
     row: r => ({ ic: '🛠', t: 'Repair (Repair Queue)' + (r.model ? ': ' + r.model : ''), s: [r.ticket_number && 'Ticket #' + r.ticket_number, r.serial_number && 'SN ' + r.serial_number].filter(Boolean).join(' · '),
       pill: r.status, pc: /ship|archiv|done|complete/i.test(r.status || '') ? 'good' : 'warn', d: r.created_at, open: () => openIn('repair'), who: r.customer_name, em: r.customer_email, ph: r.customer_phone, ad: r.customer_address }) },
-  { key: 'rma', label: 'RMA', table: 'rmas', cols: 'id,ticket_number,customer_name,customer_email,customer_phone,customer_address,customer_type,model,serial_number,part_name,status,created_at',
+  { key: 'rma', label: 'RMA', table: 'rmas', cols: 'id,ticket_number,customer_name,customer_email,customer_phone,customer_address,customer_type,serial_number,part_name,status,created_at',
     name: ['customer_name'], email: ['customer_email'], phone: ['customer_phone'], ticket: ['ticket_number'], serial: ['serial_number'],
     row: r => ({ ic: '↩️', t: 'RMA' + (r.model || r.part_name ? ': ' + (r.model || r.part_name) : '') + (r.customer_type === 'Dealer' ? ' (dealer)' : ''), s: [r.ticket_number && 'Ticket #' + r.ticket_number, r.serial_number && 'SN ' + r.serial_number].filter(Boolean).join(' · '),
       pill: r.status, pc: /closed/i.test(r.status || '') ? 'good' : /cancel/i.test(r.status || '') ? '' : 'warn', d: r.created_at, open: () => openIn('rma', r.id), who: r.customer_name, em: r.customer_email, ph: r.customer_phone, ad: r.customer_address }) },
